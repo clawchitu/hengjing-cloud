@@ -1,7 +1,7 @@
 // 执行记录（unified-ctrls-records）的解析与按批次取数：只注入查询函数，不发任何请求。
 import { describe, expect, it, vi } from 'vitest'
 import {
-  cleanMessage, fetchBatch, fetchLatestBatch, hasPending, normalizeResult, RECORD_MAX_PAGES, RECORD_PAGE_SIZE, RESULT_LABEL, resultLabel, toRecordRows, utcToBeijing,
+  cleanMessage, rawMessage, fetchBatch, fetchLatestBatch, hasPending, normalizeResult, RECORD_MAX_PAGES, RECORD_PAGE_SIZE, RESULT_LABEL, resultLabel, toRecordRows, utcToBeijing,
   type RecordFilter,
 } from '../records'
 
@@ -23,6 +23,20 @@ describe('operate_time：后端 11/26 确认是 UTC（不带时区），前端�
   it('01:09:00（UTC）显示成 09:09:00', () => expect(utcToBeijing('2026-11-26 01:09:00')).toBe('2026-11-26 09:09:00'))
   it('跨天', () => expect(utcToBeijing('2026-11-25 20:30:05')).toBe('2026-11-26 04:30:05'))
   it.each([undefined, '', '2026-11-26T01:09:00Z', '2026-13-01 00:00:00', '2026-11-26 25:00:00', '2026-11-26 01:30:75', 123])('格式不对（%s）→ null', (v) => expect(utcToBeijing(v)).toBeNull())
+})
+
+describe('rawMessage：记录里的原因原样显示', () => {
+  it('不截断、不合并空白和换行，只去首尾空白；不是字符串按空', () => {
+    const long = '故障原因'.repeat(30)
+    expect(rawMessage(long)).toBe(long)
+    expect(rawMessage('  第一行\n  第二行  有空格 \n')).toBe('第一行\n  第二行  有空格')
+    expect(rawMessage(3)).toBe('')
+    expect(rawMessage(undefined)).toBe('')
+  })
+  it('toRecordRows 的 message 用它：120 字的原因完整保留', () => {
+    const long = '故障原因'.repeat(30)
+    expect(toRecordRows({ records: [{ id: 'r', batch_id: 'B', project_id: 'p', result: 3, message: long + '\n第二行' }] })[0].message).toBe(long + '\n第二行')
+  })
 })
 
 describe('cleanMessage', () => {

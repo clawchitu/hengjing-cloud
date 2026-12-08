@@ -6,9 +6,10 @@
 // - start()：确认后 → 账号检查 → 强制重新拉一次项目列表 → 按最新列表复核每个项目（还在、code 没变、在线、校验结果没变）→ 取写锁
 //   → 一次 unified-ctrls-send（不重试）→ 轮询这一批的记录，直到没有「等待中」或满 35 秒。
 //   发送前任何一步不过，整批不发（一个请求带全部项目，没有「发一半」）。
-// - 写锁只作互斥（同一块屏同时只允许一条在途），不核对、不落盘：发送前按屏取锁（同一批里同一块屏出现两次只取一次，不自己锁自己；
-//   被别的下发占着 → 整批不发）；beforeSend 链最后认领全部锁；这一批结束（没有「等待中」，或 35 秒）时 finishSent 放锁。
-//   没发出 / 明确被拒 → 立刻放。页面卸载后不再轮询，锁由 35 秒的定时器放。
+// - 写锁只作互斥（同一块屏同时只允许一条在途），不核对：发送前按屏取锁（同一批里前面的项目已占的键不重复取，不自己锁自己；
+//   项目其余的键照样查、照样占；任何一个键被别的下发占着 → 整批不发）；beforeSend 链最后认领全部锁；这一批结束（没有「等待中」，
+//   或 35 秒）时 finishSent 放锁。没发出 / 明确被拒 → 立刻放。页面卸载后不再轮询，锁到 35 秒自己放。
+//   锁落盘到 35 秒为止（只有锁键、账号、截止时间，不带核对数据）：这期间刷新页面、换标签页都还锁着。
 // - 发送请求没有应答（超时、断网、5xx、503、200 但没有 batch_id）：不知道后端收没收到。不重发；提示「下发请求没有得到应答，
 //   请看下面的执行记录」，锁保持到 35 秒，期间页面刷新「当前账号最近一批」。
 // - abort()：页面卸载 → 还没发出的不再发（beforeSend 最先看取消信号）；已经发出的请求照常走完，只停轮询。
@@ -134,8 +135,6 @@ export function createUnifiedBatch(deps: BatchDeps) {
   /** 本批的取消信号：abort()（页面卸载）时中止 */
   let ac = new AbortController()
   let running: Promise<StartResult> | null = null
-  /** 已发出、还没结束的那一批占着的锁，和到点放锁的定时器 */
-  let held: { tokens: LockToken[]; timer: ReturnType<typeof setTimeout> } | null = null
   const subs = new Set<() => void>()
 
   const emit = (patch: Partial<BatchState>) => {
@@ -143,13 +142,20 @@ export function createUnifiedBatch(deps: BatchDeps) {
     for (const fn of subs) fn()
   }
 
-  /** 这一批结束：放锁（finishSent 会发强制重读，看着同一块屏的页面重读一次）。只放一次 */
-  const releaseHeld = () => {
-    const h = held
-    if (!h) return
-    held = null
-    clearTimeout(h.timer)
-    for (const t of h.tokens) finishSent(t)
+  /**
+   * 已发出的一批占着的锁：到点（窗口结束）自动放；返回的函数可以提前放。只放一次（finishSent 会发强制重读，看着同一块屏的页面重读一次）。
+   * 每批各自一份：上一批的定时器放不掉下一批的锁
+   */
+  const holdUntil = (tokens: LockToken[], ms: number): (() => void) => {
+    let done = false
+    const release = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      for (const t of tokens) finishSent(t)
+    }
+    const timer = setTimeout(release, ms)
+    return release
   }
 
   /** 按给定的项目列表复核一批：都还在、code 没变、在线、校验通过且组装结果没变。返回要发的项目，或不能发的原因 */
@@ -218,14 +224,15 @@ export function createUnifiedBatch(deps: BatchDeps) {
     if (!checked.ok) return notSent(checked.reason, 'PROJECT_CHANGED')
     const projects = checked.projects
 
-    // 写锁：按屏取，同一批里同一块屏（任一锁键相同）只取一次；被别的下发占着 → 整批不发，已取的放回
+    // 写锁：按屏取。同一批里前面的项目已占的键不重复取（两个项目共用一块屏，不自己锁自己），
+    // 但这个项目其余的键（DTU、项目）照样要查、要占；任何一个键被别的下发占着 → 整批不发，已取的放回
     const tokens: LockToken[] = []
     const mine = new Set<string>()
     for (const pr of projects) {
       const target = lockTargetOf(pr)
       const keys = lockKeysOf(target)
-      if (keys.some((k) => mine.has(k))) continue
-      const got = acquire(target, pr.name)
+      if (keys.every((k) => mine.has(k))) continue
+      const got = acquire(target, pr.name, tokens)
       if (!got.ok) {
         for (const t of tokens) release(t)
         return notSent(got.busy.owner === 'other-account' ? OTHER_ACCOUNT_TEXT : `${LOCK_BUSY_TEXT}（${pr.name}）`, 'LOCK_BUSY')
@@ -249,8 +256,8 @@ export function createUnifiedBatch(deps: BatchDeps) {
     const startedAt = now()
     let out: ReturnType<BatchSender>
     try { out = send(projects, p.query, { beforeSend }) } catch (e) { out = Promise.reject(e) }
-    // 登记原写（不带核对数据：不落盘、不核对，只从这一刻起算锁的有效期兜底）
-    for (const t of tokens) markSent(t, out)
+    // 登记原写（不带核对数据、不核对；只作互斥的锁落盘到窗口结束：这期间刷新页面、换标签页都还锁着）
+    for (const t of tokens) markSent(t, out, undefined, { holdMs: windowMs })
     const failAll = () => { for (const t of tokens) settle(t, 'fail') }
 
     let reply: Awaited<ReturnType<BatchSender>> = null
@@ -274,7 +281,7 @@ export function createUnifiedBatch(deps: BatchDeps) {
     const batchId = error === null && typeof reply?.batch_id === 'string' && reply.batch_id ? reply.batch_id : null
     const end = startedAt + windowMs
     // 已发出（或可能已发出）：锁保持到这一批结束；不管页面还在不在，最迟到窗口结束放开
-    held = { tokens, timer: setTimeout(releaseHeld, Math.max(0, end - now())) }
+    const releaseHeld = holdUntil(tokens, Math.max(0, end - now()))
     if (!batchId) {
       // 没有应答、或应答里没有批次号：不知道后端收没收到。不重发；锁保持到窗口结束
       log('no-reply', { projectCodes: codes, codes: [error === null ? 'NO_BATCH' : 'NO_REPLY'], error, fields })

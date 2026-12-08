@@ -24,7 +24,10 @@ export function normalizeResult(v: unknown): RecordResult {
   return 'unknown'
 }
 
-/** 记录里的 message（后端给的原因，失败 / 超时时显示在状态下面）：去控制字符、截断 80 字 */
+/** 记录里的原因（message，失败 / 超时时显示在状态下面）：后端给什么显示什么，不截断、不合并空白，只去掉首尾空白 */
+export const rawMessage = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+/** 单行显示的文字（项目名、认不出的状态原值）：去控制字符、合并空白、截断 80 字 */
 export function cleanMessage(v: unknown): string {
   if (typeof v !== 'string') return ''
   // eslint-disable-next-line no-control-regex
@@ -73,7 +76,7 @@ export function toRecordRows(reply: unknown): RecordRow[] {
   const list = (reply as { records?: unknown } | null)?.records
   return (Array.isArray(list) ? list : []).filter((r): r is Record<string, unknown> => !!r && typeof r === 'object').map((r) => ({
     id: text(r.id), batchId: text(r.batch_id), projectId: text(r.project_id), projectName: cleanMessage(r.project_name), projectCode: text(r.project_code), operatorId: text(r.operator_id),
-    result: normalizeResult(r.result), rawResult: cleanMessage(text(r.result)), message: cleanMessage(r.message), at: utcToBeijing(r.operate_time),
+    result: normalizeResult(r.result), rawResult: cleanMessage(text(r.result)), message: rawMessage(r.message), at: utcToBeijing(r.operate_time),
   }))
 }
 

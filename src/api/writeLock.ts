@@ -40,9 +40,11 @@
 //    也不留；中止不改上次的结论与证据。页面按它重算展示，保证与 lastVerify 对得上。只有当前账号（mine）的锁视图 / 结束记录带证据；
 //    会话代次一变（换账号、登出、重登），所有锁上和结束记录里的证据一律清空；结束记录本身（怎么结束、到期时间、最后结论）保留，
 //    同一用户重登后结果卡片仍能按它定结论。
-//    例外（12/8）：统一控制（批量下发）不做回读核对，结果只看后端的执行记录。它只借这把锁做互斥：markSent 不带核对数据（不落盘、
-//    没有核对器、不进入待核对），这一批结束时由调用方调 finishSent 放锁并发强制重读。finishSent 只对没有核对数据的锁生效，
-//    201 / 204 / 206 的锁用它放不掉；漏调时照旧到有效期自动放开。
+//    例外（12/8）：统一控制（批量下发）不做回读核对，结果只看后端的执行记录。它只借这把锁做互斥：markSent 不带核对数据（没有核对器、
+//    不进入待核对），带 holdMs：锁落盘到 sentAt + holdMs（键 = MUTEX_PREFIX + 主锁键，只有锁键、账号、发出时间、截止时间），
+//    到点自己放开；刷新页面、别的标签页按这条记录恢复 / 同步出同一把锁，到截止时间为止，不核对。这一批提前结束时由调用方调
+//    finishSent 放锁并发强制重读。finishSent 只对没有核对数据的锁生效，201 / 204 / 206 的锁用它放不掉。
+//    同一批里多个项目：acquire 的 shareWith 传前面已取到的锁，共用的键不重复占，其余的键照样查、照样占。
 // 7. 持久化：markSent 时就写 localStorage（键 = STORAGE_PREFIX + 主锁键），放锁时删（核对一致、确定失败、未认领、到期）；刷新后读到的记录一律按「结果未知」
 //    恢复（原 Promise 已不存在，视为已结算），靠 registerVerifier(消息号, fn) 注册的核对器重建核对，注册时若已有该消息号的锁就立刻
 //    核对一次。记录只存：锁键、projectId、消息号、设备 id、目标字段与值、206 的目标房间 id 集合、userId、sentAt（不存 label、项目名、
@@ -92,6 +94,8 @@ export const HELD_TTL_MS = 30_000
 /** 自动核对未变化 / 无法核对时的退避再核对间隔 */
 export const RETRY_DELAYS_MS = [5_000, 20_000, 60_000] as const
 export const STORAGE_PREFIX = 'hjc-write-lock:'
+/** 只作互斥的锁（统一控制批量下发）的 localStorage 键前缀：和带核对数据的锁分开存，互不解析 */
+export const MUTEX_PREFIX = 'hjc-write-mutex:'
 /** 206 目标房间集合的上限（超过的在发送前由 checkSentRecord 拒绝，不会发出后才降级为内存锁） */
 export const ROOM_IDS_MAX = 512
 /** 一条持久化记录的最大长度（ROOM_IDS_MAX 个安全整数也放得下） */
@@ -191,6 +195,8 @@ interface Entry {
   overdue: boolean
   record?: SentRecord
   sentAt?: number
+  /** 只作互斥的锁（统一控制批量下发，没有核对数据）的截止时间；有它时有效期到这一刻为止，不按 sentAt + ttlMs */
+  until?: number
   expiryTimer?: ReturnType<typeof setTimeout>
   /** held 阶段的有效期定时器（claim 或 markSent 时清掉） */
   heldTimer?: ReturnType<typeof setTimeout>
@@ -283,6 +289,14 @@ function ownerOf(e: Entry): LockOwner {
 const storedOf = (e: Entry): StoredLock | null => (e.record && e.sentAt !== undefined
   ? { v: 1, op: e.op, keys: e.keys, projectId: e.projectId, userId: e.account.user, sentAt: e.sentAt, msg: e.record.msg, deviceId: e.record.deviceId, target: e.record.target, ...(e.record.roomIds ? { roomIds: e.record.roomIds } : {}) }
   : null)
+/** 只作互斥的锁落盘的记录（键 = MUTEX_PREFIX + 主锁键）：没有核对数据，只有锁键、账号和截止时间 */
+export interface StoredMutex { v: 1; op: string; keys: string[]; projectId: string; userId: string | null; sentAt: number; until: number }
+const isMutex = (e: Entry) => e.until !== undefined && !e.record
+const mutexOf = (e: Entry): StoredMutex | null => (isMutex(e) && e.sentAt !== undefined
+  ? { v: 1, op: e.op, keys: e.keys, projectId: e.projectId, userId: e.account.user, sentAt: e.sentAt, until: e.until! }
+  : null)
+/** 有效期到期时间（已发出才有意义） */
+const endAt = (e: Entry) => (isMutex(e) ? e.until! : (e.sentAt ?? 0) + ttlMs)
 const verifierOf = (e: Entry): VerifyFn | undefined => {
   if (e.verifyFn) return e.verifyFn
   const rec = storedOf(e)
@@ -303,7 +317,7 @@ const view = (e: Entry): LockInfo => {
   return {
     key: e.token.key, keys: e.keys, projectId: hide ? '' : e.projectId, label: hide ? '' : e.label, phase: e.phase, origin: e.origin,
     sendSettled: e.sendSettled, outcome: e.outcome, lastVerify: e.lastVerify, lastFields: hide ? undefined : e.lastFields, lastVetoed: e.lastVetoed === true, settling: settlingOf(e), overdue: e.overdue, owner, mine: owner === 'current', verifiable: !!verifierOf(e),
-    verifying: e.verifying, expiresAt: e.sentAt !== undefined ? e.sentAt + ttlMs : undefined,
+    verifying: e.verifying, expiresAt: e.sentAt !== undefined ? endAt(e) : undefined,
     ...(owner === 'current' && e.evidence !== undefined ? { lastEvidence: e.evidence } : {}),
   }
 }
@@ -401,17 +415,36 @@ export function parseStored(raw: string | null, now = Date.now()): StoredLock | 
   return r as unknown as StoredLock
 }
 
+/** 互斥锁记录的结构校验：不合规、已到截止时间、sentAt 晚于现在、截止时间离现在超过有效期（时钟异常或被改过）返回 null */
+export function parseMutex(raw: string | null, now = Date.now()): StoredMutex | null {
+  if (!raw || raw.length > STORED_MAX_CHARS) return null
+  let o: unknown
+  try { o = JSON.parse(raw) } catch { return null }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null
+  const r = o as Record<string, unknown>
+  const allowed = new Set(['v', 'op', 'keys', 'projectId', 'userId', 'sentAt', 'until'])
+  if (Object.keys(r).some((k) => !allowed.has(k))) return null
+  const str = (x: unknown) => typeof x === 'string' && x.length > 0 && x.length <= 200
+  if (r.v !== 1 || !str(r.op) || !str(r.projectId) || !(r.userId === null || str(r.userId))) return null
+  if (!Array.isArray(r.keys) || !r.keys.length || r.keys.length > 3 || !r.keys.every((k) => typeof k === 'string' && KEY_RE.test(k))) return null
+  if (typeof r.sentAt !== 'number' || !Number.isFinite(r.sentAt) || typeof r.until !== 'number' || !Number.isFinite(r.until)) return null
+  if (r.sentAt > now || r.until <= now || r.until <= r.sentAt || r.until - now > ttlMs) return null
+  return r as unknown as StoredMutex
+}
+
 function writeStored(e: Entry) {
-  const rec = storedOf(e)
   const s = storage()
-  if (!rec || !s || e.origin !== 'local') return
-  try { s.setItem(STORAGE_PREFIX + e.token.key, JSON.stringify(rec)) } catch (x) { console.warn('[writeLock] 写入 localStorage 失败，降级为内存锁', x) }
+  if (!s || e.origin !== 'local') return
+  const mutex = mutexOf(e)
+  const rec = mutex ?? storedOf(e)
+  if (!rec) return
+  try { s.setItem((mutex ? MUTEX_PREFIX : STORAGE_PREFIX) + e.token.key, JSON.stringify(rec)) } catch (x) { console.warn('[writeLock] 写入 localStorage 失败，降级为内存锁', x) }
 }
 function removeStored(e: Entry) {
   const s = storage()
   // 同步来的锁是别的标签页的：不代删对方的记录
   if (!s || e.sentAt === undefined || e.origin === 'synced') return
-  const k = STORAGE_PREFIX + e.token.key
+  const k = (isMutex(e) ? MUTEX_PREFIX : STORAGE_PREFIX) + e.token.key
   try {
     const raw = s.getItem(k)
     let op: unknown
@@ -466,7 +499,7 @@ function drop(e: Entry, how: LockEnd = 'other') {
   if (!isLive(e)) return
   sweepSession()
   if (e.sentAt !== undefined) {
-    ends.set(e.token.key, { info: { expiresAt: e.sentAt + ttlMs, how, lastVerify: e.lastVerify, lastFields: e.lastFields }, account: e.account, ...(e.evidence !== undefined ? { evidence: e.evidence } : {}) })
+    ends.set(e.token.key, { info: { expiresAt: endAt(e), how, lastVerify: e.lastVerify, lastFields: e.lastFields }, account: e.account, ...(e.evidence !== undefined ? { evidence: e.evidence } : {}) })
   }
   for (const k of e.keys) if (byKey.get(k) === e) byKey.delete(k)
   if (e.expiryTimer) clearTimeout(e.expiryTimer)
@@ -485,7 +518,7 @@ function unknownFields(e: Entry): Record<string, FieldResult> | undefined {
 }
 
 /** 按当前时间判断是否已过有效期（不依赖到期定时器是否已执行） */
-const isExpired = (e: Entry) => e.sentAt !== undefined && Date.now() >= e.sentAt + ttlMs
+const isExpired = (e: Entry) => e.sentAt !== undefined && Date.now() >= endAt(e)
 
 /** 到有效期：放锁、通知订阅者、发强制重读事件 */
 function expire(e: Entry) {
@@ -496,16 +529,18 @@ function expire(e: Entry) {
 }
 function startExpiry(e: Entry) {
   if (e.sentAt === undefined || e.expiryTimer) return
-  e.expiryTimer = setTimeout(() => expire(e), Math.max(0, e.sentAt + ttlMs - Date.now()))
+  e.expiryTimer = setTimeout(() => expire(e), Math.max(0, endAt(e) - Date.now()))
 }
 
-/** 从记录恢复 / 同步一把锁（一律按结果未知，原 Promise 视为已结算） */
-function adopt(rec: StoredLock, origin: 'restored' | 'synced'): Entry | null {
+/** 从记录恢复 / 同步一把锁（带核对数据的一律按结果未知，原 Promise 视为已结算；互斥锁按已发出，到截止时间放开） */
+function adopt(rec: StoredLock | StoredMutex, origin: 'restored' | 'synced'): Entry | null {
   if (rec.keys.some((k) => byKey.has(k))) return null
   const e: Entry = {
     token: Object.freeze({ id: ++seq, key: rec.keys[0] }), op: rec.op, keys: [...rec.keys], projectId: rec.projectId, label: '',
-    account: { user: rec.userId, gen: -1 }, origin, phase: 'unknown', sendSettled: true, outcome: 'unknown', overdue: true,
-    record: copyRecord(rec), sentAt: rec.sentAt, verifying: false, retries: 0,
+    account: { user: rec.userId, gen: -1 }, origin, sendSettled: true,
+    // 互斥锁没有核对数据：只带截止时间，到点放开；阶段记「已发出」（没有可核对的，不进待核对，别的页面只提示「有一条下发正在进行」）
+    ...('until' in rec ? { phase: 'sent' as const, overdue: false, until: rec.until } : { phase: 'unknown' as const, outcome: 'unknown' as const, overdue: true, record: copyRecord(rec) }),
+    sentAt: rec.sentAt, verifying: false, retries: 0,
   }
   for (const k of e.keys) byKey.set(k, e)
   startExpiry(e)
@@ -517,25 +552,27 @@ function restoreFromStorage() {
   const s = storage()
   if (!s) return
   const keys: string[] = []
-  try { for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k?.startsWith(STORAGE_PREFIX)) keys.push(k) } } catch { return }
+  try { for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k?.startsWith(STORAGE_PREFIX) || k?.startsWith(MUTEX_PREFIX)) keys.push(k) } } catch { return }
   for (const k of keys) {
-    const rec = parseStored(s.getItem(k))
-    if (!rec || STORAGE_PREFIX + rec.keys[0] !== k) { try { s.removeItem(k) } catch { /* 忽略 */ } continue }
+    const prefix = k.startsWith(MUTEX_PREFIX) ? MUTEX_PREFIX : STORAGE_PREFIX
+    const rec = prefix === MUTEX_PREFIX ? parseMutex(s.getItem(k)) : parseStored(s.getItem(k))
+    if (!rec || prefix + rec.keys[0] !== k) { try { s.removeItem(k) } catch { /* 忽略 */ } continue }
     adopt(rec, 'restored')
   }
 }
 
 function onStorage(ev: StorageEvent) {
-  if (!ev.key?.startsWith(STORAGE_PREFIX)) return
-  const cur = byKey.get(ev.key.slice(STORAGE_PREFIX.length))
+  const prefix = ev.key?.startsWith(MUTEX_PREFIX) ? MUTEX_PREFIX : ev.key?.startsWith(STORAGE_PREFIX) ? STORAGE_PREFIX : null
+  if (!ev.key || !prefix) return
+  const cur = byKey.get(ev.key.slice(prefix.length))
   if (ev.newValue === null) {
     // 别的标签页删除了记录：只同步删除本标签从记录得来的锁（本标签自己发起的锁按自己的状态机走）
-    // 别的标签页放锁：本标签按到期处理（放锁 + 强制重读）
-    if (cur && cur.origin !== 'local') expire(cur)
+    // 别的标签页放锁：本标签按到期处理（放锁 + 强制重读）。只动同一类记录得来的锁（互斥锁的记录删了不影响带核对数据的锁，反之亦然）
+    if (cur && cur.origin !== 'local' && isMutex(cur) === (prefix === MUTEX_PREFIX)) expire(cur)
     return
   }
-  const rec = parseStored(ev.newValue)
-  if (!rec || STORAGE_PREFIX + rec.keys[0] !== ev.key) return
+  const rec = prefix === MUTEX_PREFIX ? parseMutex(ev.newValue) : parseStored(ev.newValue)
+  if (!rec || prefix + rec.keys[0] !== ev.key) return
   if (cur) {
     if (cur.origin === 'local' || cur.op === rec.op) return
     drop(cur)
@@ -553,9 +590,17 @@ initPersistence()
 
 // ---------------------------------------------------------------------------
 
-/** 取锁：原子占住项目的全部可用键；任一键已被占则返回 busy */
-export function acquire(target: LockTarget, label = ''): { ok: true; token: LockToken } | { ok: false; busy: LockInfo } {
-  const keys = lockKeysOf(target)
+/**
+ * 取锁：原子占住项目的全部可用键；任一键已被占则返回 busy。
+ * shareWith（一批下发里前面已取到的锁）：键已被这些锁占着的不算被占，也不重复占，新锁只占剩下的键——
+ * 同一批里两个项目共用一块屏时不自己锁自己，而第二个项目自己独有的键（DTU、项目）照样要查、要占。
+ * 全部键都已被 shareWith 占着时没有可占的，按被占返回（调用方先自己判断，不该走到）
+ */
+export function acquire(target: LockTarget, label = '', shareWith: readonly LockToken[] = []): { ok: true; token: LockToken } | { ok: false; busy: LockInfo } {
+  const all = lockKeysOf(target)
+  const own = new Set(shareWith.map((t) => entryOf(t)).filter((e): e is Entry => !!e))
+  const fresh = own.size ? all.filter((k) => { const cur = byKey.get(k); return !(cur && own.has(cur)) }) : all
+  const keys = fresh.length ? fresh : all
   for (const k of keys) {
     const cur = byKey.get(k)
     if (cur) return { ok: false, busy: view(cur) }
@@ -624,12 +669,14 @@ function afterSettled(e: Entry) {
  * 登记原写 Promise 与核对数据（held 或已认领都可调，只认第一次）：写 localStorage、开始计有效期。
  * 写入口只在 success=true 时 resolve
  */
-export function markSent(token: LockToken, sent: Promise<unknown>, record?: SentRecord): void {
+export function markSent(token: LockToken, sent: Promise<unknown>, record?: SentRecord, opts: { holdMs?: number } = {}): void {
   const e = entryOf(token)
   if (!e || e.sent) return
   stopHeldTimer(e)
   e.sent = sent
   e.sentAt = Date.now()
+  // 只作互斥的锁（没有核对数据）：给了 holdMs 就落盘（刷新页面、别的标签页都还锁着），到 sentAt + holdMs 放开；不超过有效期
+  if (!record && opts.holdMs !== undefined && Number.isFinite(opts.holdMs) && opts.holdMs > 0) e.until = e.sentAt + Math.min(opts.holdMs, ttlMs)
   // 指令已发出：空的目标房间集合规范成"缺失"，照常落盘（核对按无法核对），不能因此只剩内存锁
   if (record && Array.isArray(record.roomIds) && record.roomIds.length === 0) {
     const { roomIds: _empty, ...rest } = record

@@ -3,7 +3,7 @@
 // 只注入发送函数、记录查询和时钟，不发任何请求；写锁用真的（src/api/writeLock.ts）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/errors'
-import { __resetWriteLockForTests, acquire, currentAccount, lockOf, onForceReread, OTHER_ACCOUNT_TEXT } from '@/api/writeLock'
+import { __resetWriteLockForTests, acquire, currentAccount, lockOf, MUTEX_PREFIX, onForceReread, OTHER_ACCOUNT_TEXT, STORAGE_PREFIX } from '@/api/writeLock'
 
 type Account = ReturnType<typeof currentAccount>
 import { ACCOUNT_CHANGED_TEXT, createUnifiedBatch, LOGIN_ABNORMAL_TEXT, REFRESH_FAILED_TEXT, type BatchDeps, type BatchProject, type BatchSender } from '../batch'
@@ -215,15 +215,55 @@ describe('写锁只作互斥', () => {
     expect(send).toHaveBeenCalledTimes(1)
     expect(during).toEqual([true, true, true])
     expect([locked(P1), locked(P2), locked(P3)]).toEqual([false, false, false])
-    // 两块屏各放一次
-    expect(reread).toHaveBeenCalledTimes(2)
+    // 三个项目各放一次（P2 和 P1 共用屏，它那把锁只占自己的项目键）
+    expect(reread.mock.calls.map((c) => c[0].projectId).sort()).toEqual(['p1', 'p2', 'p3'])
   })
-  it('不落盘：localStorage 里没有锁记录（不做回读核对，没有可恢复的东西）', async () => {
-    let keys: string[] = ['x']
-    const { batch } = setup({ replies: [() => { keys = Object.keys(localStorage); return { records: [rec('p3', 2)] } }] })
+  it('同批两个项目共用屏、但第二个项目另有自己的 DTU，且它被别的下发占着：整批不发（第 1 轮评审）', async () => {
+    const A: BatchProject = { ...P1, dtuId: 'D1' }
+    const B: BatchProject = { ...P2, dtuId: 'D2' }
+    const { batch, send } = setup({ projects: [A, B], refreshProjects: async () => { acquire({ id: 'other', dtuId: 'D2' }, '别的下发'); return [A, B] } })
+    batch.prepare(['p1', 'p2'], { roomSwitch: 1 })
+    expect(await batch.start()).toEqual({ kind: 'not-sent', reason: `${LOCK_BUSY_TEXT}（测试项目0911）` })
+    expect(send).not.toHaveBeenCalled()
+    // 已取的（A 的屏）放回
+    expect(lockOf('screen:S1')).toBeNull()
+    expect(lockOf('dtu:D2')).toMatchObject({ projectId: 'other' })
+  })
+  it('同批两个项目共用屏、第二个项目自己的 DTU 没被占：照常发，等结果期间它的 DTU 和项目键也锁着', async () => {
+    const A: BatchProject = { ...P1, dtuId: 'D1' }
+    const B: BatchProject = { ...P2, dtuId: 'D2' }
+    let during: unknown[] = []
+    const { batch, send } = setup({ projects: [A, B], replies: [() => { during = ['screen:S1', 'dtu:D1', 'project:p1', 'dtu:D2', 'project:p2'].map((k) => lockOf(k) !== null); return { records: [rec('p1', 2), rec('p2', 2)] } }] })
+    batch.prepare(['p1', 'p2'], { roomSwitch: 1 })
+    expect((await batch.start()).kind).toBe('sent')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(during).toEqual([true, true, true, true, true])
+    expect(lockOf('dtu:D2')).toBeNull()
+  })
+  it('等结果期间锁落盘（互斥锁的前缀，不带核对数据），刷新页面也还锁着；这一批结束后记录删掉（第 1 轮评审）', async () => {
+    let keys: string[] = []
+    let raw: Record<string, unknown> = {}
+    const { batch } = setup({ replies: [() => { keys = Object.keys(localStorage); raw = JSON.parse(localStorage.getItem(MUTEX_PREFIX + 'screen:S3')!); return { records: [rec('p3', 2)] } }] })
     batch.prepare(['p3'], { roomSwitch: 1 })
     await batch.start()
-    expect(keys).toEqual([])
+    expect(keys).toEqual([MUTEX_PREFIX + 'screen:S3'])
+    expect(keys.some((k) => k.startsWith(STORAGE_PREFIX))).toBe(false)
+    expect(raw).toMatchObject({ keys: ['screen:S3', 'project:p3'], projectId: 'p3', userId: 'u1' })
+    expect((raw.until as number) - (raw.sentAt as number)).toBe(RECORD_WINDOW_MS)
+    expect(Object.keys(raw)).not.toContain('target')
+    expect(Object.keys(localStorage)).toEqual([])
+  })
+  it('发送没有应答时锁同样落盘，页面卸载后记录还在（刷新也不能再发）', async () => {
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { o.beforeSend(); throw new ApiError('timeout', '请求超时') })
+    let h: ReturnType<typeof setup>
+    let keys: string[] = []
+    // 等待窗口期间页面卸载
+    h = setup({ send, sleep: async () => { keys = Object.keys(localStorage); h.batch.abort() } })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    await h.batch.start()
+    expect(keys).toEqual([MUTEX_PREFIX + 'screen:S3'])
+    expect(Object.keys(localStorage)).toEqual([MUTEX_PREFIX + 'screen:S3'])
+    expect(locked(P3)).toBe(true)
   })
   it('确认之后、发送之前屏被别的下发占了：整批不发，已取的锁放回', async () => {
     const { batch, send } = setup({ refreshProjects: async () => { acquire(lockTargetOf(P1), '别的下发'); return [P1, P2, P3] } })

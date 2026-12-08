@@ -23,7 +23,7 @@ import { __resetSessionViewForTests } from '../data/session'
 import { __resetMockUnifiedForTests, mockUnifiedRecords, mockUnifiedSend } from '../api'
 import Control, { recordOperator } from './Control'
 import { setCurrentUserId } from '../api/auth'
-import { __resetWriteLockForTests, acquire, claim, lockOf, markSent, OTHER_ACCOUNT_TEXT, STORAGE_PREFIX } from '../api/writeLock'
+import { __resetWriteLockForTests, acquire, claim, lockOf, markSent, MUTEX_PREFIX, OTHER_ACCOUNT_TEXT, STORAGE_PREFIX } from '../api/writeLock'
 import { TEXT } from '../features/unified/constants'
 import { RECORD_EVERY_MS, RECORD_FIRST_MS, RECORD_WINDOW_MS } from '../features/unified/records'
 import { KEEP_FRESH } from '../api/__tests__/setDataFixtures'
@@ -582,6 +582,79 @@ describe('下发：一次请求带全部已选项目，结果照执行记录显�
     expect(document.body.textContent).not.toMatch(BANNED)
   })
 
+  describe('已有上一批记录时再下发：表里不能把上一批显示成这一次的（第 1 轮评审）', () => {
+    /** 本账号更早的一批：另一个项目、失败 */
+    const OLD = () => seedRec('B0', 'p3', { project_name: '上一批项目', operate_time: '2026-12-01 01:00:00', result: 3, message: '上一批的失败原因' })
+    /** 下发前表里是上一批（确认框开着时页面其余部分对无障碍树隐藏，直接看 DOM） */
+    const oldShown = () => waitFor(() => expect(document.querySelector('[aria-label="最近一次执行结果"]')!.textContent).toContain('上一批项目失败上一批的失败原因2026-12-01 09:00:00'))
+
+    it('发送没有应答、后端其实没收到：表里不显示上一批，写「暂无这次下发的执行记录」；窗口结束后也一样', async () => {
+      fakeClock()
+      const be = backend({ '/ctrl/unified-ctrls-send': () => json({ code: 13, message: 'internal' }, 500) })
+      db = [OLD()]
+      const dlg = await prepare()
+      await oldShown()
+      await click(okIn(dlg))
+      await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+      expect(resultRows()).toEqual([])
+      expect(within(card()).getByText('暂无这次下发的执行记录')).toBeTruthy()
+      await advance(RECORD_WINDOW_MS)
+      await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+      expect(resultRows()).toEqual([])
+      expect(card().textContent).not.toContain('上一批')
+      expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1)
+      expect(document.body.textContent).not.toMatch(BANNED)
+    })
+
+    it('发送没有应答、后端其实收到了：新批次出现后才显示，显示的是新批次', async () => {
+      fakeClock()
+      backend({ '/ctrl/unified-ctrls-send': () => json({ code: 14, message: 'unavailable' }, 503) })
+      db = [OLD()]
+      const dlg = await prepare()
+      await oldShown()
+      await click(okIn(dlg))
+      await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+      expect(resultRows()).toEqual([])
+      db = [seedRec('B7', 'p1'), OLD()]
+      await advance(RECORD_EVERY_MS + 100)
+      await waitFor(() => expect(resultRows()).toEqual([['测试项目0829', '成功', '2026-12-08 09:09:00']]))
+    })
+
+    it('已受理、还没查到这一批的记录：表里是「加载中…」，不是上一批；查到后显示这一批', async () => {
+      fakeClock()
+      backend()
+      db = [OLD()]
+      const dlg = await prepare()
+      await oldShown()
+      await click(okIn(dlg))
+      await waitFor(() => expect(screen.getByRole('status').textContent).toContain(TEXT.waiting))
+      expect(resultRows()).toEqual([])
+      expect(within(card()).getByText('加载中…')).toBeTruthy()
+      expect(card().textContent).not.toContain('上一批')
+      await advance(RECORD_FIRST_MS + 100)
+      await waitFor(() => expect(resultRows()).toEqual([['测试项目0829', '成功', '2026-12-08 09:09:00']]))
+    })
+
+    it('已受理、按批次查记录一直失败：35 秒后提示查询失败，表里仍不显示上一批', async () => {
+      fakeClock()
+      let old = true
+      backend({
+        '/ctrl/unified-ctrls-records': (c, n) => (old ? recordRoutes['/ctrl/unified-ctrls-records'](c, n) : json({ code: 13, message: 'internal' }, 500)),
+      })
+      db = [OLD()]
+      const dlg = await prepare()
+      await oldShown()
+      old = false
+      await click(okIn(dlg))
+      await advance(RECORD_WINDOW_MS + 1000)
+      await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+      expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.recordsFailed)
+      expect(resultRows()).toEqual([])
+      expect(card().textContent).not.toContain('上一批')
+      expect(within(card()).getByText('暂无这次下发的执行记录')).toBeTruthy()
+    })
+  })
+
   it('后端明确拒绝（403）：提示「下发失败」，立刻可以再操作，不查这一批的记录', async () => {
     const be = backend({ '/ctrl/unified-ctrls-send': () => json({ code: 7, message: 'no permission' }, 403) })
     await click(okIn(await prepare()))
@@ -734,6 +807,48 @@ describe('写锁（页面）：只作互斥', () => {
     const note = await screen.findByText(OTHER_ACCOUNT_TEXT)
     expect(note.textContent).not.toContain('测试项目0829')
     expect(sendBtn().hasAttribute('disabled')).toBe(true)
+  })
+
+  it('批量下发等结果期间：别的标签页（或刷新后的页面）看到这把锁，按钮置灰；对方结束后恢复（第 1 轮评审）', async () => {
+    const be = backend()
+    await mount()
+    await click(screen.getByText('测试项目0829'))
+    const key = MUTEX_PREFIX + 'project:p1'
+    const m = { v: 1, op: 'tab-2', keys: ['project:p1'], projectId: 'p1', userId: 'dealer-1', sentAt: Date.now() - 1000, until: Date.now() + 30_000 }
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: JSON.stringify(m) })) })
+    expect(await screen.findByText(/上一条下发还在处理中（测试项目0829），请稍后再下发/)).toBeTruthy()
+    expect(sendBtn().hasAttribute('disabled')).toBe(true)
+    await click(sendBtn())
+    expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(0)
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: null })) })
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(document.body.textContent).not.toMatch(BANNED)
+  })
+
+  it('本页面下发后等结果期间：localStorage 里有这把互斥锁的记录，结束后删掉', async () => {
+    fakeClock()
+    backend()
+    resultOf = (_r, n) => ({ result: n < 2 ? 1 : 2 })
+    await mount()
+    await click(screen.getByText('测试项目0829'))
+    await click(screen.getByRole('button', { name: '全部开启' }))
+    await click(sendBtn())
+    await click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '确认下发' }))
+    await advance(RECORD_FIRST_MS + 100)
+    await waitFor(() => expect(resultRows().map((r) => r[1])).toEqual(['等待中']))
+    expect(Object.keys(localStorage).filter((k) => k.startsWith(MUTEX_PREFIX))).toEqual([MUTEX_PREFIX + 'project:p1'])
+    await advance(RECORD_EVERY_MS + 100)
+    await waitFor(() => expect(resultRows().map((r) => r[1])).toEqual(['成功']))
+    await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith(MUTEX_PREFIX))).toEqual([]))
+  })
+
+  it('失败原因很长、带换行：完整显示，不截断', async () => {
+    backend()
+    const long = '控制屏返回错误'.repeat(20)
+    db = [seedRec('B9', 'p1', { result: 3, message: `${long}\n第二行` })]
+    await mount()
+    await waitFor(() => expect(resultRows()).toHaveLength(1))
+    expect(card().textContent).toContain(`${long}\n第二行`)
   })
 
   it('旧版本留下的 203 锁记录：不再同步进来，不挡下发', async () => {

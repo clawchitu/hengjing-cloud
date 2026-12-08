@@ -6,7 +6,7 @@
 // - 刷新恢复的锁（201 / 204 / 206）：注册核对器时组织数据多半还没加载（按不可见跳过）。集成项目列表、项目列表任一加载成功
 //   （含演示数据写入缓存）时，对 localStorage 里恢复来的、结果未知的锁，按 resolveProject 能不能解析出项目决定要不要再核对一次。
 // - 统一控制自己不做回读核对（12/8 需求：结果只看后端的执行记录）：它只借这把锁做「同一块屏同时只允许一条在途」的互斥，
-//   发出后到这一批没有「等待中」（或 35 秒）为止，见 batch.ts；不登记核对数据、不落盘、没有 203 核对器。
+//   发出后到这一批没有「等待中」（或 35 秒）为止，见 batch.ts；不登记核对数据、没有 203 核对器；锁落盘到 35 秒为止（互斥锁的前缀，刷新页面、别的标签页都还锁着）。
 import type { QueryClient } from '@tanstack/react-query'
 import { configureWriteLock, lockOf, parseStored, STORAGE_PREFIX, verify, type LockTarget } from '@/api/writeLock'
 import { orgKeys } from '@/data/org/hooks'

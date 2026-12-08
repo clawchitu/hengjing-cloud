@@ -95,8 +95,12 @@ export default function Control() {
   const [temp, setTemp] = useState(26)
   const [keep, setKeep] = useState(true)
   const operator = recordOperator(mock, user.username)
-  /** 本页面这次下发是哪个账号发的：换了账号就不显示它（控制器里留着的是上一个账号的批次） */
-  const [sentBy, setSentBy] = useState<string | null>(null)
+  /**
+   * 本页面这次下发：by 是哪个账号发的（换了账号就不显示它，控制器里留着的是上一个账号的批次）；
+   * prev 是发出前「当前账号最近一批」的批次号（null = 当时没有记录；undefined = 当时没查到，不知道）
+   */
+  const [sent, setSent] = useState<{ by: string; prev: string | null | undefined } | null>(null)
+  const sentBy = sent?.by ?? null
   useEffect(clearOldLastResults, [])
 
   const recordQuery = mock ? (f: Parameters<typeof api.mockUnifiedRecords>[0]) => api.mockUnifiedRecords(f) : undefined
@@ -124,13 +128,19 @@ export default function Control() {
     // 发送没有应答、等到 35 秒的这段时间：每 2.5 秒刷新一次（这次要是被后端收下了，记录会出现在这里）
     refetchInterval: noReplyWait ? RECORD_EVERY_MS : false,
   })
-  // 本页面刚发的这一批（轮询中或已结束）优先；否则显示进页面时查到的最近一批
-  const mine = sentBy !== null && sentBy === operator && run.batchId !== null && run.rows !== null
-  const rows: RecordRow[] | null = mine ? run.rows : latest.data?.rows ?? null
+  // 表里显示哪一批（不能把上一批的记录显示成这一次的）：
+  // - 本页面这次下发已被受理（有批次号）：只显示这一批查到的记录，还没查到就空着，不回退到上一批
+  // - 这次下发没有应答：只有「最近一批」换成了发出前没有的新批次才显示（那就是这一次的），否则空着
+  // - 其他（没发过、没发出、被拒、换了账号）：显示当前账号最近的一批
+  const own = sent !== null && sent.by === operator
+  const accepted = own && run.batchId !== null
+  const noReply = own && run.batchId === null && run.notice === TEXT.noReply
+  const appeared = latest.data && sent?.prev !== undefined && latest.data.batchId !== sent.prev ? latest.data.rows : null
+  const rows: RecordRow[] | null = accepted ? run.rows ?? [] : noReply ? appeared ?? [] : latest.data?.rows ?? null
+  /** 这次下发自己的结果还没有记录可显示（空表的说法不同） */
+  const ownEmpty = (accepted || noReply) && rows !== null && rows.length === 0
   // 界面不显示项目 id（S13 走查）：同名项目用序号区分
   // 序号和项目列表用同一份（按整个集成项目算），确认框、结果表里的「X (2)」就是列表里勾的那个
-  // 记录里的名称和项目当前的原始名称一致才用序号名；改过名（或不在当前列表里）就照记录显示
-  // 照记录显示的那些（比如切换了集成项目）也可能同名：接在当前列表后面按名称加序号，不和列表里已用的显示名撞
   // 记录里的名称和项目当前的原始名称一致才用序号名；改过名（或不在当前列表里）就照记录显示
   // 照记录显示的那些（比如切换了集成项目）也可能同名：接在当前列表后面按名称加序号，不和列表里已用的显示名撞
   const recName = (r: RecordRow) => r.projectName || projects.find((p) => p.id === r.projectId)?.name || '未知项目'
@@ -181,7 +191,8 @@ export default function Control() {
       okText: TEXT.confirmOk, danger: true,
     })
     if (!ok) { batch.cancel(); return }
-    setSentBy(operator)
+    // 发出前的最近一批：没有应答时靠它分辨「新出现的批次」和「上一批」
+    setSent({ by: operator, prev: latest.isSuccess && !latest.isFetching ? latest.data?.batchId ?? null : undefined })
     const r = await batch.start()
     if (r.kind === 'not-sent') return toast(`${TEXT.notSent}：${r.reason}`, true)
     if (r.kind === 'rejected') return toast(`${TEXT.failure}：${r.reason}`, true)
@@ -307,7 +318,7 @@ export default function Control() {
         ) : !rows && latest.isLoading ? (
           <div className="faint" style={{ padding: '18px 22px 22px', fontSize: 13, textAlign: 'center' }}>加载中…</div>
         ) : !rows || rows.length === 0 ? (
-          <div className="faint" style={{ padding: '18px 22px 22px', fontSize: 13, textAlign: 'center' }}>暂无执行记录</div>
+          <div className="faint" style={{ padding: '18px 22px 22px', fontSize: 13, textAlign: 'center' }}>{ownEmpty ? (accepted && run.phase === 'waiting' ? '加载中…' : '暂无这次下发的执行记录') : '暂无执行记录'}</div>
         ) : (
           <Table>
             <TableHeader><TableRow><TableHead>项目</TableHead><TableHead>状态</TableHead><TableHead>操作时间</TableHead></TableRow></TableHeader>
@@ -318,7 +329,7 @@ export default function Control() {
                   {/* 状态照记录显示；失败、超时下面是记录里的原因（后端给的，不是前端的判断） */}
                   <TableCell>
                     <Badge variant={RESULT_VARIANT[r.result]}>{resultLabel(r)}</Badge>
-                    {(r.result === 'failure' || r.result === 'timeout') && r.message && <div className="muted" style={{ marginTop: 4, fontSize: 12.5 }}>{r.message}</div>}
+                    {(r.result === 'failure' || r.result === 'timeout') && r.message && <div className="muted" style={{ marginTop: 4, fontSize: 12.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.message}</div>}
                   </TableCell>
                   <TableCell className="num muted">{r.at ?? '—'}</TableCell>
                 </TableRow>
