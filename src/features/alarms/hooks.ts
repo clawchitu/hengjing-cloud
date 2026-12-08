@@ -1,7 +1,7 @@
 // 两处「故障报警」的查询。查询键带账号和项目；不留缓存（gcTime 0），切走再回来重新取，不先显示旧结果。
 // 只有翻页（账号、项目都没变）时保留上一页的表格；晚回来的旧请求由 TanStack 按查询键丢弃。
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { isApiError } from '@/api/errors'
 import { can, useSession } from '@/data/session'
 import { fetchAlarms, fetchOngoing } from './source'
@@ -21,15 +21,23 @@ export interface AlarmLoad<T> {
   paging: boolean
   updatedAt: number
   refetch: () => void
+  /** 翻到第几页；当前显示的是第几页看 data.page */
+  goPage: (page: number) => void
 }
 
-function useAlarmQuery<T>(cond: readonly unknown[], page: number, fetch: (signal: AbortSignal) => Promise<T>, poll?: number): AlarmLoad<T> {
+/**
+ * 页码：n 每次翻页加一，want 是这次翻页要的页。要的那页没了会退到前面的页（data.page），之后的刷新都从实际停在的页取，
+ * 数据又变多时不会自己跳回去。不把实际页写回查询键，所以不会因此多发请求或闪加载。
+ */
+function useAlarmQuery<T extends { page: number }>(cond: readonly unknown[], fetch: (page: number, signal: AbortSignal) => Promise<T>, poll?: number): AlarmLoad<T> {
+  const qc = useQueryClient()
+  const [want, setWant] = useState({ page: 1, n: 0 })
   const { userKey, authed } = useSession()
   const permitted = can(ALARMS_ROUTE)
   const base = ['alarms', userKey, ...cond]
   const q = useQuery<T>({
-    queryKey: [...base, page],
-    queryFn: ({ signal }) => fetch(signal),
+    queryKey: [...base, want],
+    queryFn: ({ signal, queryKey }) => fetch(qc.getQueryData<T>(queryKey)?.page ?? want.page, signal),
     enabled: authed && !!userKey && permitted,
     staleTime: 0,
     gcTime: 0,
@@ -38,7 +46,6 @@ function useAlarmQuery<T>(cond: readonly unknown[], page: number, fetch: (signal
     placeholderData: (prev, prevQuery) => (prevQuery && hashKey(prevQuery.queryKey.slice(0, -1)) === hashKey(base) ? (prev as never) : undefined),
   })
   // 报警页每取到一次新数据，菜单角标跟着更新（正在取的不重发）
-  const qc = useQueryClient()
   const { dataUpdatedAt } = q
   useEffect(() => {
     if (dataUpdatedAt) void qc.refetchQueries({ queryKey: ['alarms', userKey, 'count'], type: 'active' }, { cancelRefetch: false })
@@ -51,15 +58,16 @@ function useAlarmQuery<T>(cond: readonly unknown[], page: number, fetch: (signal
     paging: q.isPlaceholderData,
     updatedAt: q.dataUpdatedAt,
     refetch: () => { void q.refetch() },
+    goPage: (page) => { if (page !== q.data?.page) setWant((w) => ({ page, n: w.n + 1 })) },
   }
 }
 
 /** 所有项目的报警 */
-export const useAlarms = (page: number) => useAlarmQuery(['list'], page, (signal) => fetchAlarms(page, signal))
+export const useAlarms = () => useAlarmQuery(['list'], fetchAlarms)
 
 /** 某个项目当前存在的故障，每 60 秒刷新 */
-export const useOngoingAlarms = (projectId: string, page: number) =>
-  useAlarmQuery(['ongoing', projectId], page, (signal) => fetchOngoing(projectId, page, signal), ONGOING_POLL_MS)
+export const useOngoingAlarms = (projectId: string) =>
+  useAlarmQuery(['ongoing', projectId], (page, signal) => fetchOngoing(projectId, page, signal), ONGOING_POLL_MS)
 
 /**
  * 菜单角标：当前存在的故障条数。projectId 为 null 是所有项目，空串（没有可用项目）不请求。

@@ -1,7 +1,6 @@
 // 项目数据「故障报警」（plan-v2 N5）：当前项目现在还存在的故障。「当前存在」的口径在 features/alarms/source.ts 的 fetchOngoing。
 // 报警存在后端、不经过控制屏，项目离线时也显示（Layout 的 NAV_PROJECT 里标了 offlineOk）。
-import { useState } from 'react'
-import { faCircleCheck } from '@fortawesome/free-solid-svg-icons'
+import { faCircleCheck, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { bjTime } from '@/lib/bjTime'
@@ -21,8 +20,7 @@ export default function ProjectAlarms() {
 }
 
 function Ongoing({ projectId, online }: { projectId: string; online: boolean }) {
-  const [page, setPage] = useState(1)
-  const q = useOngoingAlarms(projectId, page)
+  const q = useOngoingAlarms(projectId)
   const d = q.data
   const at = bjTime(q.updatedAt).slice(11)
   if (q.status === 'forbidden') return (
@@ -46,14 +44,17 @@ function Ongoing({ projectId, online }: { projectId: string; online: boolean }) 
           </div>
         </div>
       </div>
-      <Card pad={false}>
+      <Card pad={false} style={{ overflow: 'hidden' }}>
         {q.status === 'error' ? <ListError text={q.errorText} onRetry={q.refetch} />
           : !d ? <ListLoading />
             : !d.rows.length ? (
-              <ListEmpty good icon={faCircleCheck} title="当前没有未结束的故障" note={online ? '设备运行正常' : '项目离线，离线期间的新故障可能还没上报'} />
+              // 更新失败时旧结果说明不了现在，不给绿色的「没有故障」
+              q.stale
+                ? <ListEmpty icon={faTriangleExclamation} title={`更新失败，${at} 时没有未结束的故障`} />
+                : <ListEmpty good icon={faCircleCheck} title="当前没有未结束的故障" note={online ? undefined : '项目离线，离线期间的新故障可能还没上报'} />
             ) : (
-              <div className={q.paging ? 'list-paging' : undefined} aria-busy={q.paging}>
-                <Table className="list-table">
+              <div>
+                <Table className={`list-table${q.paging ? ' dim' : ''}`} aria-busy={q.paging}>
                   <colgroup><col style={{ width: 300 }} /><col /><col className="c-time" /></colgroup>
                   <TableHeader><TableRow><TableHead>设备信息</TableHead><TableHead>故障详情</TableHead><TableHead>开始时间</TableHead></TableRow></TableHeader>
                   <TableBody>
@@ -67,7 +68,7 @@ function Ongoing({ projectId, online }: { projectId: string; online: boolean }) 
                   </TableBody>
                 </Table>
                 {d.total > PAGE_SIZE && (
-                  <Pager total={d.total} page={d.page} size={PAGE_SIZE} onPage={setPage} disabled={q.paging}
+                  <Pager total={d.total} page={d.page} size={PAGE_SIZE} onPage={q.goPage} disabled={q.paging}
                     label={<>共 {d.total} 条，显示 {(d.page - 1) * PAGE_SIZE + 1}-{(d.page - 1) * PAGE_SIZE + d.rows.length}</>} />
                 )}
               </div>

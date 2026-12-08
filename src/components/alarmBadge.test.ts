@@ -3,13 +3,13 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createElement } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setConfig } from '../api/config'
 import { __resetHttpForTests } from '../api/http'
-import { ACTIVITY_KEY } from '../api/idle'
+import { ACTIVITY_KEY, IDLE_LOGOUT_TEXT } from '../api/idle'
 import { createQueryClient } from '../api/query'
-import { __resetSessionForTests, signIn } from '../api/session'
+import { __resetSessionForTests, getSession, signIn, signOut } from '../api/session'
 import { clearTokens } from '../api/tokens'
 import { fakeBackend, json, type Call } from '../api/__tests__/helpers'
 import { OrgGate } from '../app/OrgGate'
@@ -32,18 +32,21 @@ const ongoing = (counts: Counts) => (c: Call) => {
   const n = counts[project_id ?? 'all'] ?? 0
   return json(n ? { device_alarm_entities: Array.from({ length: n }, (_, i) => row(i, project_id)).slice((page - 1) * limit, page * limit), total: String(n) } : {})
 }
-const backend = (alarms: (c: Call, n: number) => Response | Promise<Response>, paths = PATHS) => fakeBackend({
+type Handler = (c: Call, n: number) => Response | Promise<Response>
+const backend = (alarms: Handler, paths = PATHS, more: Record<string, Handler> = {}) => fakeBackend({
   '/auth/login': (c) => json({ access_token: 'A-' + (c.body as { mobile?: string }).mobile, refresh_token: 'R1', expires_in: 7200 }),
   '/me': (c) => json({ user_entity: { id: JSON.stringify(c.headers).includes('A-u2') ? 'u2' : 'u1', name: '测试' }, permission_paths: paths }),
   '/ctrl/projects': () => json({ project_entities: [{ id: 'p1', code: '900001', name: '甲', app_code: '1', online: true }, { id: 'p2', code: '900002', name: '乙', app_code: '1', online: true }] }),
   '/integrated-projects': () => json({ entities: [{ id: 'g1', name: '组', distributor_id: 'D1', project_ids: ['p1', 'p2'] }] }),
   '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '经销商甲' }] }),
   '/device-alarms': alarms,
+  ...more,
 })
 async function open(path = '/home') {
   await signIn('u1', 'x')
   render(createElement(QueryClientProvider, { client: createQueryClient() }, createElement(AppProvider, null,
     createElement(MemoryRouter, { initialEntries: [path] }, createElement(Routes, null,
+      createElement(Route, { path: '/login', element: createElement('div', null, createElement('h1', null, '登录页'), createElement(Link, { to: '/project-alarms' }, '进入')) }),
       createElement(Route, { element: createElement(Guard, null, createElement(OrgGate, null, createElement(Layout))) },
         createElement(Route, { path: '/home', element: createElement('h1', null, '首页') }),
         createElement(Route, { path: '/project-alarms', element: createElement(ProjectAlarms) }),
@@ -163,4 +166,67 @@ it('报警页取到新数据时角标一起更新', async () => {
   n = 6; pageFails = false
   act(() => { screen.getByRole('button', { name: '重试' }).click() })
   await waitFor(() => expect(badges()).toEqual(['6', '6']))
+})
+
+const expired = () => json({ code: 16, message: 'token expired' }, 401)
+it('角标请求 401：续期一次后重放，角标照常出现', async () => {
+  const counts = ongoing({ all: 7, p1: 3 })
+  const be = backend((c) => (c.headers.Authorization === 'Bearer A2' ? counts(c) : expired()), PATHS, {
+    '/auth/refresh': () => json({ access_token: 'A2', refresh_token: 'R2', expires_in: 7200 }),
+  })
+  await open()
+  await waitFor(() => expect(badges()).toEqual(['7', '3']))
+  expect(be.callsTo('/auth/refresh')).toHaveLength(1)
+  expect(getSession().status).toBe('authed')
+})
+
+it('角标请求 401 且续期失败：正常退出到登录页', async () => {
+  let dead = false
+  const counts = ongoing({ all: 7, p1: 3 })
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  backend((c) => (dead ? expired() : counts(c)), PATHS, { '/auth/refresh': () => json({ code: 16, message: 'invalid refresh_token' }, 401) })
+  await open()
+  await waitFor(() => expect(badges()).toEqual(['7', '3']))
+  dead = true
+  await act(async () => { await vi.advanceTimersByTimeAsync(ONGOING_POLL_MS + 100) })
+  await screen.findByText('登录页')
+  expect(getSession().status).toBe('anon')
+  expect(document.querySelector('.nav-badge')).toBeNull()
+})
+
+it('退出后晚到的旧响应：不出现在下一个账号的角标和列表里', async () => {
+  const old: (() => void)[] = []
+  const be = backend((c) => {
+    if (c.headers.Authorization === 'Bearer A-u2') return json({})
+    const { project_id } = bodyOf(c)
+    return new Promise<Response>((r) => { old.push(() => r(json({ device_alarm_entities: [{ ...row(1, project_id), content: '旧账号的故障' }], total: '1' }))) })
+  }, PATHS, { '/auth/invalidate': () => json({}) })
+  await open('/project-alarms')
+  await waitFor(() => expect(old).toHaveLength(3)) // 两个角标 + 列表
+  await act(async () => { await signOut() })
+  await screen.findByText('登录页')
+  await act(async () => { await signIn('u2', 'x') })
+  act(() => { screen.getByText('进入').click() })
+  await screen.findByText('当前没有未结束的故障')
+  await act(async () => { old.forEach((f) => f()); await new Promise((r) => setTimeout(r, 50)) })
+  expect(badges()).toEqual(['', ''])
+  expect(document.body.textContent).not.toContain('旧账号的故障')
+  expect(be.callsTo('/device-alarms').length).toBeGreaterThan(3)
+})
+
+it('一直在轮询、没有用户操作：到空闲时限照样退出', async () => {
+  setConfig({ apiBase: '/api', dataSource: 'real', idleTimeoutHours: 0.1 })
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const be = backend(ongoing({ all: 7, p1: 3 }))
+  await open()
+  await waitFor(() => expect(badges()).toEqual(['7', '3']))
+  await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000) })
+  expect(getSession().status).toBe('authed')
+  expect(be.callsTo('/device-alarms').length).toBeGreaterThanOrEqual(10)
+  await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000) })
+  await screen.findByText('登录页')
+  expect(getSession().reason?.message).toBe(IDLE_LOGOUT_TEXT)
+  const n = be.callsTo('/device-alarms').length
+  await act(async () => { await vi.advanceTimersByTimeAsync(3 * 60_000) })
+  expect(be.callsTo('/device-alarms')).toHaveLength(n)
 })

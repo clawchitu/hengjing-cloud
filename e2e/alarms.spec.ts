@@ -35,7 +35,7 @@ for (const [s, text] of [['empty', '暂无故障报警'], ['error', '加载失�
 const PROJECT: [name: string, project: string, s: string, text: string][] = [
   ['data', 'PRJ-10241', '', '面板通讯中断'],
   ['offline', 'PRJ-10244', '', '网关'],
-  ['empty', 'PRJ-10242', '', '设备运行正常'],
+  ['empty', 'PRJ-10242', '', '当前没有未结束的故障'],
   ['error', 'PRJ-10241', 'error', '加载失败'],
 ]
 for (const [name, project, s, text] of PROJECT) {

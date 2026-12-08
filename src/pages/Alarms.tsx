@@ -1,6 +1,5 @@
 // 主菜单「故障报警」（plan-v2 N3）：所有项目的报警，服务端分页。查询在 src/features/alarms。
-// 列只放需求文档写的六项，没有筛选（负责人 12/8 定的口径）。后端返回什么显示什么：经销商账号的范围由后端限定（plan-v2 A4 ③）。
-import { useState } from 'react'
+// 列只放需求文档写的六项，没有筛选（负责人 12/8 定的口径）。数据范围由后端按账号限定，名下全部项目都显示（经销商账号 12/8 实测只返回自己名下的）。
 import { faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -19,9 +18,9 @@ export default function Alarms() {
 }
 
 function AlarmsPage() {
-  const [page, setPage] = useState(1)
-  const q = useAlarms(page)
+  const q = useAlarms()
   const d = q.data
+  const staleText = d && q.stale ? `更新失败，显示的是 ${bjTime(q.updatedAt).slice(11)} 的数据` : ''
   // 名称和编号用项目列表对（比可见组织范围全：没进集成项目的项目也有报警）；对不上写「未知项目」，不显示内部 id
   const byId = new Map(useProjects().data.map((p) => [p.id, p]))
   if (q.status === 'forbidden') return (
@@ -33,15 +32,15 @@ function AlarmsPage() {
   return (
     <div className="page">
       <div className="page-head">
-        <div><h1>故障报警</h1><div className="sub">{d ? `共 ${d.total} 条` : q.status === 'error' ? '加载失败' : '正在加载…'}</div></div>
+        <div><h1>故障报警</h1><div className="sub">{d ? <>共 {d.total} 条{staleText && <><span className="sep">·</span><span className="orange" role="status">{staleText}</span></>}</> : q.status === 'error' ? '加载失败' : '正在加载…'}</div></div>
       </div>
-      <Card pad={false}>
+      <Card pad={false} style={{ overflow: 'hidden' }}>
         {q.status === 'error' ? <ListError text={q.errorText} onRetry={q.refetch} />
           : !d ? <ListLoading />
-            : !d.rows.length ? <ListEmpty icon={faTriangleExclamation} title="暂无故障报警" />
+            : !d.rows.length ? <ListEmpty icon={faTriangleExclamation} title={q.stale ? `更新失败，${bjTime(q.updatedAt).slice(11)} 时没有报警` : '暂无故障报警'} />
               : (
-                <div className={q.paging ? 'list-paging' : undefined} aria-busy={q.paging}>
-                  <Table className="list-table">
+                <div>
+                  <Table className={`list-table${q.paging ? ' dim' : ''}`} aria-busy={q.paging}>
                     <colgroup><col className="c-name" /><col className="c-code" /><col className="c-device" /><col /><col className="c-time" /><col className="c-time" /></colgroup>
                     <TableHeader><TableRow><TableHead>项目名称</TableHead><TableHead>项目ID</TableHead><TableHead>设备信息</TableHead><TableHead>故障详情</TableHead><TableHead>开始时间</TableHead><TableHead>结束时间</TableHead></TableRow></TableHeader>
                     <TableBody>
@@ -60,7 +59,7 @@ function AlarmsPage() {
                       })}
                     </TableBody>
                   </Table>
-                  <Pager total={d.total} page={d.page} size={PAGE_SIZE} onPage={setPage} disabled={q.paging} label={<>共 {d.total} 条，显示 {(d.page - 1) * PAGE_SIZE + 1}-{(d.page - 1) * PAGE_SIZE + d.rows.length}</>} />
+                  <Pager total={d.total} page={d.page} size={PAGE_SIZE} onPage={q.goPage} disabled={q.paging} label={<>共 {d.total} 条，显示 {(d.page - 1) * PAGE_SIZE + 1}-{(d.page - 1) * PAGE_SIZE + d.rows.length}</>} />
                 </div>
               )}
       </Card>

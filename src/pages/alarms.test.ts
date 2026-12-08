@@ -17,7 +17,6 @@ import { AppProvider } from '../app/store'
 import { __resetCurrentForTests, setStoredProjectId } from '../data/org/current'
 import { __resetSessionViewForTests } from '../data/session'
 import { ALARMS_FORBIDDEN_TEXT, ALARMS_ROUTE, ONGOING_POLL_MS } from '../features/alarms'
-import { bjTime } from '../lib/bjTime'
 import Layout from '../components/Layout'
 import Alarms from './Alarms'
 import ProjectAlarms from './ProjectAlarms'
@@ -80,17 +79,17 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); setConfi
 
 describe('主菜单故障报警', () => {
   it('只有需求的六列；项目 ID 显示编号，对不上写未知项目；服务端分页', async () => {
-    const t = Date.now() - 7_200_000
+    // 写死的毫秒和北京时间：跨日、跨年（UTC 都还在前一天）
     const be = backend(() => reply([
-      alarm('1', 'p1', { timestamp: String(t), error_code: 'E1', equipment_type_name: '面板', model: 'M1' }),
-      alarm('2', 'secret-id', { timestamp: String(t), end_timestamp: String(t + 60_000), content: undefined }),
+      alarm('1', 'p1', { timestamp: '1798732801000', error_code: 'E1', equipment_type_name: '面板', model: 'M1' }),
+      alarm('2', 'secret-id', { timestamp: '1796659199000', end_timestamp: '1796659200000', content: undefined }),
     ], 45))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(2))
     expect([...document.querySelectorAll('th')].map((x) => x.textContent)).toEqual(['项目名称', '项目ID', '设备信息', '故障详情', '开始时间', '结束时间'])
     expect(rows()).toEqual([
-      ['在线项目', '900001', '设备1', '故障1', bjTime(t), '未结束'],
-      ['未知项目', '—', '设备2', '—', bjTime(t), bjTime(t + 60_000)],
+      ['在线项目', '900001', '设备1', '故障1', '2027-01-01 00:00:01', '未结束'],
+      ['未知项目', '—', '设备2', '—', '2026-12-07 23:59:59', '2026-12-08 00:00:00'],
     ])
     expect([...document.querySelectorAll('tbody tr')].map((r) => r.classList.contains('row-alert'))).toEqual([true, false])
     expect(sub()).toBe('共 45 条')
@@ -103,7 +102,7 @@ describe('主菜单故障报警', () => {
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
     fireEvent.click(button('下一页'))
-    await waitFor(() => expect(document.querySelector('.list-paging')).toBeTruthy())
+    await waitFor(() => expect(document.querySelector('.list-table.dim')).toBeTruthy())
     expect(main()).toContain('故障1')
     expect((button('下一页') as HTMLButtonElement).disabled).toBe(true)
     await act(async () => { p2.resolve(reply([alarm('2', 'p2')], 45)) })
@@ -139,11 +138,11 @@ describe('主菜单故障报警', () => {
 describe('项目内故障报警', () => {
   it('离线项目也能看；三列；带 project_id + only_ongoing', async () => {
     setStoredProjectId('p2', 'user:u1')
-    const be = backend(() => reply([alarm('1', 'p2', { status: 3 })]))
+    const be = backend(() => reply([alarm('1', 'p2', { status: 3, timestamp: '1796659200000' })]))
     await open('/project-alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect([...document.querySelectorAll('th')].map((x) => x.textContent)).toEqual(['设备信息', '故障详情', '开始时间'])
-    expect(rows()[0]).toEqual(['设备1', '故障1', expect.stringMatching(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/)])
+    expect(rows()[0]).toEqual(['设备1', '故障1', '2026-12-08 00:00:00'])
     expect(sub()).toContain('未结束的故障 1 条')
     expect(bodyOf(be.callsTo('/device-alarms')[0])).toEqual({ page_options: { page: 1, limit: 20 }, project_id: 'p2', only_ongoing: true })
   })
@@ -153,7 +152,7 @@ describe('项目内故障报警', () => {
     await open('/project-alarms')
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('加载失败'))
     expect(rows()).toHaveLength(0)
-    expect(main()).not.toMatch(/设备运行正常|当前没有未结束的故障/)
+    expect(main()).not.toContain('当前没有未结束的故障')
   })
 
   it('加载中、失败、没有故障三种状态分开', async () => {
@@ -161,21 +160,20 @@ describe('项目内故障报警', () => {
     backend((_c, n) => (n === 1 ? first.promise : reply([])))
     await open('/project-alarms')
     await waitFor(() => expect(main()).toContain('正在加载…'))
-    expect(main()).not.toContain('设备运行正常')
+    expect(main()).not.toContain('当前没有未结束的故障')
     await act(async () => { first.resolve(json({ code: 3, message: '坏了' }, 400)) })
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('加载失败'))
-    expect(main()).not.toContain('设备运行正常')
+    expect(main()).not.toContain('当前没有未结束的故障')
     fireEvent.click(button('重试'))
-    await waitFor(() => expect(main()).toContain('设备运行正常'))
+    await waitFor(() => expect(main()).toContain('当前没有未结束的故障'))
   })
 
-  it('离线项目没有故障记录：不说设备运行正常', async () => {
+  it('离线项目没有故障记录：补一句可能还没上报', async () => {
     setStoredProjectId('p2', 'user:u1')
     backend(() => reply([]))
     await open('/project-alarms')
     await waitFor(() => expect(main()).toContain('当前没有未结束的故障'))
     expect(main()).toContain('项目离线，离线期间的新故障可能还没上报')
-    expect(main()).not.toContain('设备运行正常')
   })
 
   it('切换项目：立刻清掉旧结果，晚到的旧项目结果不显示', async () => {
@@ -204,7 +202,7 @@ describe('项目内故障报警', () => {
     await waitFor(() => expect(be.callsTo('/device-alarms').length).toBeGreaterThan(1))
     expect(main()).not.toContain('故障甲')
     await act(async () => { second.resolve(reply([])) })
-    await waitFor(() => expect(main()).toContain('设备运行正常'))
+    await waitFor(() => expect(main()).toContain('当前没有未结束的故障'))
   })
 
   it('60 秒自动刷新；刷新失败保留旧数据并写明更新失败', async () => {
@@ -217,4 +215,50 @@ describe('项目内故障报警', () => {
     expect(be.callsTo('/device-alarms')).toHaveLength(2)
     expect(main()).toContain('故障甲')
   })
+
+  it('刷新失败而旧结果是空的：不显示绿色的没有故障', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(1_796_659_200_000) // 北京时间 2026-12-08 00:00:00
+    backend((_c, n) => (n === 1 ? reply([]) : json({ code: 3, message: '坏了' }, 400)))
+    await open('/project-alarms')
+    await waitFor(() => expect(document.querySelector('.list-state.good')?.textContent).toBe('当前没有未结束的故障'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(ONGOING_POLL_MS + 100) })
+    await waitFor(() => expect(document.querySelector('.list-state')?.textContent).toMatch(/^更新失败，00:00:0\d 时没有未结束的故障$/))
+    expect(document.querySelector('.list-state.good')).toBeNull()
+  })
+})
+
+it.each(['/alarms', '/project-alarms'])('%s：停在的那页没了就退一页，数据又变多也不跳回去，不多发请求、不闪加载；还能再翻到第 3 页', async (path) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  let total = 41
+  const be = backend((c) => {
+    const { page, limit } = bodyOf(c).page_options
+    return json({ device_alarm_entities: Array.from({ length: total }, (_, i) => alarm(String(i), 'p1')).slice((page - 1) * limit, page * limit), total: String(total) })
+  })
+  const pages = () => be.callsTo('/device-alarms').map((c) => bodyOf(c).page_options.page)
+  const on = () => document.querySelector('.pages .on')?.textContent
+  // 主菜单页不轮询：断网恢复时 TanStack 会重新取
+  const refresh = () => act(async () => {
+    if (path === '/alarms') { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')) }
+    await vi.advanceTimersByTimeAsync(path === '/alarms' ? 100 : ONGOING_POLL_MS + 100)
+  })
+  let flashed = false
+  await open(path)
+  await waitFor(() => expect(on()).toBe('1'))
+  const watch = new MutationObserver(() => { flashed ||= main().includes('正在加载') || !!document.querySelector('.list-table.dim') })
+  fireEvent.click(button('3'))
+  await waitFor(() => expect([on(), rows().length, !!document.querySelector('.list-table.dim')]).toEqual(['3', 1, false]))
+  watch.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+  total = 25
+  await refresh()
+  await waitFor(() => expect([on(), rows().length]).toEqual(['2', 5]))
+  expect(pages()).toEqual([1, 3, 3, 2])
+  total = 41
+  await refresh()
+  await waitFor(() => expect([on(), rows().length]).toEqual(['2', 20]))
+  expect(pages()).toEqual([1, 3, 3, 2, 2])
+  watch.disconnect()
+  expect(flashed).toBe(false)
+  fireEvent.click(button('3'))
+  await waitFor(() => expect([on(), rows().length]).toEqual(['3', 1]))
 })

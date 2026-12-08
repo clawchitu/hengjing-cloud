@@ -457,9 +457,10 @@ tr.cur-row .bico { background: #cffafe; color: var(--primary); }
 /* 故障报警两页 */
 .list-state { border: 0; padding: 60px 0; }
 .empty-fav.good svg { color: var(--green); }
-.list-paging { opacity: .6; }
 .list-table { table-layout: fixed; }
-.list-table td { vertical-align: baseline; }
+/* 行高、翻页变淡、左侧红条同 .logs-table */
+.list-table td { vertical-align: top; padding-top: 11px; padding-bottom: 11px; line-height: 22px; }
+.list-table.dim { opacity: .6; }
 .list-table .c-name { width: 180px; }
 .list-table .c-code { width: 110px; }
 .list-table .c-device { width: 180px; }
