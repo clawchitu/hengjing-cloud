@@ -8,21 +8,25 @@
 //   缺失或重复 → 改了的字段全部无法核对；出现一次但未连接 → 结果未知（matchRunningCtrl 的 connected）。
 // 核对器由 src/app/writeLockSetup.ts 的 registerFreshAirVerifiersOnce 注册，这里不注册。
 import type { WriteQuery } from '@/api/ctrl'
-import { isDeviceId, type MatchDetail, type SentRecord, type StoredLock } from '@/api/writeLock'
+import { isDeviceId, type MatchDetail, type SentRecord, type SetpointLimits, type StoredLock } from '@/api/writeLock'
 import { isNoChange, matchRunningCtrl } from '@/api/writeLockVerify'
 import type { Raw202, Raw210 } from './model'
 import { isSettingsMismatch } from './hooks'
 import { freshAirSource, type SettingsResult } from './source'
 
-/** 204 的核对数据：设备 id 与五个可写字段（-1 = 不改，比对时跳过） */
-export const record204 = (q: WriteQuery<204>): SentRecord => ({
+/**
+ * 204 的核对数据：设备 id 与五个可写字段（-1 = 不改，比对时跳过）。limits 是组装这份 Query 时那次 210 读到的露点、湿度可设范围
+ * （写锁发送前按它查设定值；不给按默认范围）
+ */
+export const record204 = (q: WriteQuery<204>, limits?: SetpointLimits): SentRecord => ({
   msg: 204,
   deviceId: q.id,
   target: { controlType: q.controlType, dewPoint: q.dewPoint, humiditySet: q.humiditySet, windSpeed: q.windSpeed, switch: q.switch },
+  ...(limits ? { limits } : {}),
 })
 
 /** 核对只用到 202 每条的 id 和 is_connected */
-export type Units202 = { data?: ReadonlyArray<Pick<Raw202['data'][number], 'id'> & Partial<Pick<Raw202['data'][number], 'isConnected'>>> }
+export type Units202 = { data?: ReadonlyArray<Pick<Raw202['data'][number], 'id'> & Partial<Pick<Raw202['data'][number], 'isConnected' | 'switch'>>> }
 /** 核对用的一次读数：202 原始回包 + 210 原始回包（null = 210 回包 id 不符、空回包或「不支持」） */
 export interface Verify204Read { units: Units202; settings: Raw210 | null }
 

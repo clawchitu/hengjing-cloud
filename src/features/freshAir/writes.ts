@@ -18,7 +18,7 @@
 import { getConfig } from '@/api/config'
 import type { WriteQuery } from '@/api/ctrl'
 import type { WriteProject } from '@/api/guard'
-import type { LockTarget } from '@/api/writeLock'
+import type { LockTarget, SetpointLimits } from '@/api/writeLock'
 import type { FieldResult } from '@/api/writeLock'
 import { describeFields } from '@/api/writeLockVerify'
 import { can } from '@/data/session'
@@ -86,6 +86,8 @@ const toVerify = (p: FreshPair): Verify204Read => ({ units: p.units, settings: r
 /** 执行一次 204 下发（见文件头） */
 export function runFreshAirSet(o: FreshAirOp): Promise<RunResult> {
   const p = o.project
+  // 预检那次 210 读到的可设范围：随核对数据交给写锁，发送前按同一份范围再查一次设定值
+  let limits: SetpointLimits | undefined
   return runOp<WriteQuery<204>, Verify204Read>({
     project: p, target: faTarget(o.deviceId), subject: o.subject, noun: NOUN, okText: o.okText, toast: o.toast, onApplied: o.onApplied,
     present: o.present, retry: 'set', screen: o.screen,
@@ -99,14 +101,17 @@ export function runFreshAirSet(o: FreshAirOp): Promise<RunResult> {
       if (!cur || cur.id !== p.id || cur.online !== true) return { ok: false, reason: '当前项目已变化或已离线' }
       const w = o.writable()
       if (w) return { ok: false, reason: w }
-      const again = build204(s.view, s.raw, o.confirmed.draft, { online: true, fresh: true, connected: true, writable: null })
+      // 202 的开关（设备状态）：只用于 202 / 210 开关不一致时不按「设备已关闭」拦（edit.ts deviceOff）
+      const unitOn = (r.units.data ?? []).find((x) => x.id === o.deviceId)?.switch === 1
+      const again = build204(s.view, s.raw, o.confirmed.draft, { online: true, fresh: true, connected: true, writable: null, unitOn })
       if (!again.ok) return { ok: false, reason: again.reason }
       // 整份 210 原始读数（含没改的项、name、can_change，-1 / 65536 / -100 按原值，数值不取整）必须与确认时完全相同
       if (!sameQuery(again.query, o.confirmed.query) || !sameRaw210(s.raw, o.confirmed.raw)) return { ok: false, reason: '确认后重新读取到的新风设置与确认时不一致' }
+      limits = { dewPoint: { min: s.view.limits.dewPoint.min, max: s.view.limits.dewPoint.max }, humiditySet: { min: s.view.limits.humiditySet.min, max: s.view.limits.humiditySet.max } }
       return { ok: true, payload: again.query }
     },
     send: (q, beforeSend) => freshAirSource().setRunning(p, q, beforeSend),
-    record: record204,
+    record: (q) => record204(q, limits),
     read: async (signal) => toVerify(await o.read(signal)),
     readCandidate: async (signal) => { const x = await o.read(signal, { defer: true }); return { data: toVerify(x), apply: x.apply, latest: x.latest } },
     matches: (q, data) => match204(record204(q), data),

@@ -86,7 +86,7 @@ export function freshAirFor(projectId: string): FreshAir[] {
   if (projectId === 'PRJ-10252') {
     list = [
       unit(fa1, 'FA-01', 2, { floor: 'B1' }),
-      unit(fa2, 'FA-02', 13, { floor: 'B1', control: 'dew', dewSet: 12.5 }),
+      unit(fa2, 'FA-02', 13, { floor: 'B1', control: 'dew', dewSet: 14.5 }),
       unit(fa1, 'FA-03', 23, { floor: 'B1', control: 'hum', humSet: 55, filter: 61, filterDays: 49 }),
       unit(fa3, 'FA-04', 33, { floor: 'B2', status: 'run', filter: 38, filterDays: 30 }),
       unit(fa2, 'FA-05', 5, { floor: 'B2', control: 'hum', humSet: 50 }),

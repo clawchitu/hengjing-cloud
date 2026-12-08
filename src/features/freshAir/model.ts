@@ -2,6 +2,7 @@
 // 依据：docs/api/ctrlcb.proto、docs/api/实测记录-1125-新风天气.md、docs/plan-s10-s7.md「S10a」与 2.3、后端 11/25 答复。
 // - 0 是有效读数（proto3 标量为 0 时线上省略，解码为 0；后端答复第 9 条）；-100 是无效值；65536 是未初始化（无数据）；
 // - 210 的 dew_point、humidity_set 是嵌套消息 SetData，取 value；整个缺失是没有这项数据（invalid，显示 --），不是 0；
+//   SetData 的 min / max 是这台设备这一项的可设范围（setpointRange），没给或无效用需求文档的默认（露点 13–18，湿度 40–60）；
 // - 210 读到 -1：这一项不能设置（后端答复第 5 条），前端禁用这一项；control_type = -1（露点与湿度均不可控）时，
 //   控制类型、露点设定、湿度设定三项不能设置（与 src/api/writeLockVerify.ts 的 settable204 一致），风速、开关照常
 //   （后端答复第 5 条、plan 2.3；S10a 时「整个写入口禁用」的临时口径已撤掉）。control_type 是无效读数（-100、65536、枚举外）时
@@ -12,7 +13,7 @@
 import type { CtrlReply } from '@/api/ctrl'
 import { setDataValue } from '@/api/setData'
 import { INVALID_HOURLY, NO_DATA, setting, UNCHANGED } from '@/api/values'
-import { isDeviceId } from '@/api/writeLock'
+import { isDeviceId, SETPOINT_RANGE_204 } from '@/api/writeLock'
 import { BLOCK_204_CONTROL_TYPE, BLOCK_204_NOT_SETTABLE, FIELDS_204, type Field204 } from '@/api/writeLockVerify'
 import { filterOf, type FilterView } from './filter'
 
@@ -27,11 +28,43 @@ export const WIND_SPEEDS_210: Readonly<Record<number, string>> = Object.freeze({
 /** 210 的开关：1 开，0 关 */
 export const SWITCHES_210: Readonly<Record<number, string>> = Object.freeze({ 0: '关', 1: '开' })
 
-/** 设定范围和步长（方案 A3，待后端确认；S10c 用）。界面上不写具体范围数字，只有 RANGE_HINT 提示 */
-export const LIMITS = Object.freeze({
-  dewPoint: Object.freeze({ min: 8, max: 16, step: 0.5 }),
-  humiditySet: Object.freeze({ min: 35, max: 70, step: 1 }),
+export interface SetRange { min: number; max: number; step: number }
+/** 露点、湿度设定的可设范围 */
+export interface SetpointRange extends SetRange {
+  /** true = 控制屏给的范围（210 SetData 的 min / max）；false = 没给或无效，用需求文档的默认范围 */
+  reported: boolean
+}
+export type Setpoint = 'dewPoint' | 'humiditySet'
+/**
+ * 控制屏没给范围时的默认值和步长（12/8 需求文档：露点 13–18，湿度 40–60）。步长：露点 0.5、湿度 1。
+ * 取代原来的 8–16 / 35–70（方案 A3 的临时值）
+ */
+export const DEFAULT_LIMITS: Readonly<Record<Setpoint, Readonly<SetRange>>> = Object.freeze({
+  dewPoint: Object.freeze({ ...SETPOINT_RANGE_204.dewPoint, step: 0.5 }),
+  humiditySet: Object.freeze({ ...SETPOINT_RANGE_204.humiditySet, step: 1 }),
 })
+
+/**
+ * 210 的 dew_point / humidity_set（SetData）→ 可设范围。min、max 任一缺失、不是有限数、是无效读数（-1、-100、65536）、
+ * 小于 0 或大于 100，或 min ≥ max → 整体用默认范围（不拿半个范围拼；和写锁 validLimits 认的结构一致）。0 是合法的下限（后端省略值为 0 的字段，所以 min 缺失按 0）。
+ * min / max 不在步长上时向范围内收（13.2–17.8 → 13.5–17.5），不越界；收完不到两个可设的值时也用默认范围
+ */
+export function setpointRange(f: Setpoint, d: unknown): SetpointRange {
+  const def = DEFAULT_LIMITS[f]
+  if (!d || typeof d !== 'object') return { ...def, reported: false }
+  const { min: lo = 0, max: hi = 0 } = d as { min?: unknown; max?: unknown }
+  const bad = (v: unknown) => typeof v !== 'number' || !Number.isFinite(v) || v === UNCHANGED || v === NO_DATA || v === INVALID_HOURLY || v < 0 || v > 100
+  if (bad(lo) || bad(hi) || (lo as number) >= (hi as number)) return { ...def, reported: false }
+  const { step } = def
+  const snap = (v: number, up: boolean) => { const k = v / step; const r = Math.round(k); return (Math.abs(k - r) < 1e-6 ? r : up ? Math.ceil(k) : Math.floor(k)) * step }
+  const min = snap(lo as number, true), max = snap(hi as number, false)
+  return min < max ? { min, max, step, reported: true } : { ...def, reported: false }
+}
+/** 「13.0–18.0 °C」「40–60 %RH」 */
+export function rangeText(f: Setpoint, r: SetRange): string {
+  const d = f === 'dewPoint' ? 1 : 0
+  return `${r.min.toFixed(d)}–${r.max.toFixed(d)} ${f === 'dewPoint' ? '°C' : '%RH'}`
+}
 
 // ---------------------------------------------------------------------------
 // 202 → UnitView
@@ -113,6 +146,8 @@ export interface SettingsView {
   fields: Record<Field204, SettingField>
   /** 是否可以更改控制类型（can_change，缺省 false） */
   canChange: boolean
+  /** 露点、湿度设定的可设范围（控制屏给的，没给用默认） */
+  limits: Record<Setpoint, SetpointRange>
 }
 
 /** 210 里是 SetData 的两项 */
@@ -171,7 +206,8 @@ export function toSettingsView(raw: Raw210 | null | undefined, deviceId: number)
   if (ct.state !== 'settable') {
     for (const f of ['dewPoint', 'humiditySet'] as const) if (fields[f].state === 'settable') fields[f] = { state: 'unsettable', value: null }
   }
-  return { deviceId, name: raw.name ?? '', fields, canChange: raw.canChange === true }
+  const limits = { dewPoint: setpointRange('dewPoint', raw.dewPoint), humiditySet: setpointRange('humiditySet', raw.humiditySet) }
+  return { deviceId, name: raw.name ?? '', fields, canChange: raw.canChange === true, limits }
 }
 
 // ---------------------------------------------------------------------------

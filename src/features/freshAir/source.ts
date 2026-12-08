@@ -9,7 +9,7 @@ import { isMockMode } from '@/api/config'
 import { ApiError, isApiError } from '@/api/errors'
 import type { WriteProject } from '@/api/guard'
 import { DEW_MODES } from '@/data/constants'
-import { LIMITS, SettingsMismatch, TEXT_UNSUPPORTED, toSettingsView, toUnitViews, UNSUPPORTED_210, type Raw202, type Raw210, type SettingsView, type UnitView } from './model'
+import { SettingsMismatch, TEXT_UNSUPPORTED, toSettingsView, toUnitViews, UNSUPPORTED_210, type Raw202, type Raw210, type SettingsView, type UnitView } from './model'
 
 export interface UnitsResult { list: UnitView[]; raw: Raw202 }
 /** 210 的结果：读到设置，或控制屏回「不支持」（不是故障，界面显示「该项目不支持新风控制」） */
@@ -95,13 +95,16 @@ export function mock202(list: readonly api.FreshAir[]): Raw202 {
   }
 }
 
+/** 演示数据里「控制屏给的」可设范围：照 12/8 实测 260911001 的 210（露点 13–18、湿度 45–60） */
+const MOCK_LIMITS = { dewPoint: { min: 13, max: 18 }, humiditySet: { min: 45, max: 60 } }
+
 export function mock210(f: api.FreshAir, deviceId: number): Raw210 {
   return {
     id: deviceId,
     name: f.name,
     controlType: f.control === 'dew' ? 1 : 0,
-    dewPoint: { value: f.dewSet, min: LIMITS.dewPoint.min, max: LIMITS.dewPoint.max },
-    humiditySet: { value: f.humSet, min: LIMITS.humiditySet.min, max: LIMITS.humiditySet.max },
+    dewPoint: { value: f.dewSet, ...MOCK_LIMITS.dewPoint },
+    humiditySet: { value: f.humSet, ...MOCK_LIMITS.humiditySet },
     windSpeed: FAN_210[f.fan] ?? -100,
     switch: f.on ? 1 : 0,
     canChange: DEW_MODES.includes(f.mode),
