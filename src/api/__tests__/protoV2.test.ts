@@ -3,8 +3,12 @@
 import { fromBinary } from '@bufbuild/protobuf'
 import { base64Decode, base64Encode, BinaryReader, BinaryWriter, WireType } from '@bufbuild/protobuf/wire'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { R210_260911001_OLD } from '@/features/freshAir/__tests__/fixtures'
+import { sameRaw210 } from '@/features/freshAir/edit'
+import { toSettingsView } from '@/features/freshAir/model'
+import { realFreshAirSource } from '@/features/freshAir/source'
+import { ID_240829001, ID_260911001, R210_260911001_OLD } from '@/features/freshAir/__tests__/fixtures'
 import { toRoomViews } from '@/features/thermostat/model'
+import { readUnifiedSnapshot, summarizeRooms } from '@/features/unified/batch'
 import { setCurrentUserId } from '../auth'
 import { setConfig } from '../config'
 import { buildUnifiedCtrlSet, callCtrl, CTRL, decodeReply, encodeMessage, sendUnifiedCtrls, writeCtrl, type CtrlReply } from '../ctrl'
@@ -15,6 +19,7 @@ import { setDataValue } from '../setData'
 import { clearTokens, writeTokens } from '../tokens'
 import { matchRoomSet } from '../writeLockVerify'
 import { fakeBackend, json } from './helpers'
+import { LIVE_200_240829001, LIVE_210_240829001, LIVE_210_260911001 } from './live1208'
 import { oldReply200 } from './oldWire'
 import { KEEP_FRESH } from './setDataFixtures'
 
@@ -111,6 +116,43 @@ describe('SetData：整个缺失 ≠ 0', () => {
   it('setDataValue：只认对象，裸数值（旧格式的形状）不当读数', () => {
     expect([setDataValue({ value: 25.5 }), setDataValue({ value: 0 }), setDataValue({})]).toEqual([25.5, 0, 0])
     expect([undefined, null, 26, '26'].map(setDataValue)).toEqual([undefined, undefined, undefined, undefined])
+  })
+})
+
+describe('12/8 测试服真实回包（只读，期望值来自按线格式逐字段拆开的记录）', () => {
+  const R210 = `/ctrl/${CTRL[210].route}`
+  it('240829001 的 200：设定温度、风速取 value；房间13 的风速没编码 value，是真实的 0', () => {
+    const r = decodeReply(CTRL[200].reply, LIVE_200_240829001) as CtrlReply<200>
+    const set = (value: number, min: number, max: number) => ({ value, min, max, allowAuto: false })
+    expect(r.data.map((x) => [x.id, x.name, x.setTemp, x.setHumi, x.windSpeed, x.eco, x.switch])).toEqual([
+      [406658286, '房间11', set(26, 20, 28), undefined, set(5, 1, 5), 0, 1],
+      [9579443843, '房间13', set(28, 20, 28), undefined, set(0, 1, 5), 1, 0],
+      [9748702528, '房间12', set(24.5, 20, 28), undefined, set(3, 1, 5), 0, 0],
+    ])
+    expect(toRoomViews(r).map((x) => [x.name, x.setTemp, x.windSpeed, x.connected, x.endModes.length])).toEqual([
+      ['房间11', 26, 5, true, 3], ['房间12', 24.5, 3, true, 3], ['房间13', 28, 0, true, 3],
+    ])
+    expect(summarizeRooms(r.data).perRoom?.roomTemp).toEqual([26, 28, 24.5])
+    expect(matchRoomSet({ msg: 201, deviceId: 406658286, target: { temperature: 26 } }, r)).toMatchObject({ verdict: 'applied' })
+  })
+  it('260911001 的 210：露点 13、湿度 55；风速、开关没上线 = 0（低、关）；解码两次 sameRaw210 判相同', () => {
+    const read = () => decodeReply(CTRL[210].reply, LIVE_210_260911001) as CtrlReply<210>
+    expect(read()).toEqual({
+      id: ID_260911001, name: 'TXFS500', controlType: 1, dewPoint: { value: 13, min: 13, max: 18 }, humiditySet: { value: 55, min: 45, max: 60 },
+      windSpeed: 0, switch: 0, canChange: true,
+    })
+    const ok = (value: number) => ({ state: 'settable', value })
+    expect(toSettingsView(read(), ID_260911001).fields).toEqual({ controlType: ok(1), dewPoint: ok(13), humiditySet: ok(55), windSpeed: ok(0), switch: ok(0) })
+    expect(sameRaw210(read(), read())).toBe(true)
+  })
+  it('260911001（app_code 12）的 200 回包是 {}（没有 body）：空列表，不是读取失败', async () => {
+    fakeBackend({ [R200]: () => json({}) })
+    expect(await callCtrl(200, P1.id, {})).toEqual({ data: [] })
+    expect(await readUnifiedSnapshot(P1.id, new AbortController().signal)).toMatchObject({ rooms: 0, roomTemp: null })
+  })
+  it('240829001（app_code 1）的 210：照旧归为「不支持」，不是读取失败', async () => {
+    fakeBackend({ [R210]: () => json({ body: LIVE_210_240829001 }) })
+    expect(await realFreshAirSource.settings(P1.id, ID_240829001)).toMatchObject({ kind: 'unsupported', detail: '该软件类型不支持此控制' })
   })
 })
 

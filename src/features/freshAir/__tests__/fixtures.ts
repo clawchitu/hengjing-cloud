@@ -16,7 +16,7 @@ export const Q210_240829001 = 'CJyImt8i'
 export const R210_240829001 = 'EiHor6Xova/ku7bnsbvlnovkuI3mlK/mjIHmraTmjqfliLY='
 export const ID_260911001 = 1514027092
 export const ID_240829001 = 9326461980
-/** 同一份读数按 12/8 新格式（SetData）合成，不是实测原文；min / max 是假设值。拿到真实的新格式回包后换成原文 */
+/** 同一份读数按 12/8 新格式（SetData）合成，不是实测原文，min / max 是假设值；保留它是因为湿度 -1 的情形 12/8 的真实回包（src/api/__tests__/live1208.ts）里没有 */
 export const R210_260911001 = encodeMessage(pb.RunningCtrlGetReplySchema, {
   id: ID_260911001, name: 'TXFS500', dewPoint: { value: 13, min: 8, max: 16 }, humiditySet: { value: -1, min: 35, max: 70 }, windSpeed: 2,
 })
