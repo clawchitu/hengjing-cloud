@@ -26,7 +26,7 @@ describe('app_code 规则', () => {
     expect(tempAvailability(code as number)).toEqual({ enabled: false, reason: TEXT.tempDisabledUnknownApp })
   })
   it('app 8 按 1（后端 12/8）：温度、房间开关都可下发', () => {
-    expect(validateUnified({ roomTemp: 24, roomSwitch: 1 }, ctx({ appCode: 8 }))).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: 24 } })
+    expect(validateUnified({ roomTemp: 24, roomSwitch: 1 }, ctx({ appCode: 8 }))).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: 24, ...KEEP_FRESH } })
   })
   it.each([12])('app %s：带温度的下发被拒，开关和模式照常可下发', (appCode) => {
     expect(validateUnified({ roomTemp: 24 }, ctx({ appCode }))).toMatchObject({ ok: false, errors: [TEXT.tempDisabledByApp] })
