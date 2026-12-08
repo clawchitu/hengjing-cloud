@@ -539,3 +539,29 @@ test.describe('统一控制下发', () => {
     await expectToast(page, '已生效（')
   })
 })
+
+test.describe('统计图提示框', () => {
+  for (const [path, tab, names] of [
+    ['/sensors', 'CO₂', { '24小时': ['CO₂'], '7日': ['日均值', '日最高', '日最低'] }],
+    ['/thermostat', null, { '24小时': ['温度 °C', '露点 °C', '湿度 %'], '7日': ['温度 °C', '露点 °C', '湿度 %'] }],
+  ] as const) {
+    for (const range of ['24小时', '7日'] as const) {
+      test(`${path} ${range}：每个数都是一位小数`, async ({ page, login }) => {
+        await open(page, login, path)
+        await page.getByRole('button', { name: range, exact: true }).click()
+        await settle(page) // 换时段要重新取数，指标切换等数据回来才有
+        if (tab) await page.getByRole('button', { name: tab, exact: true }).click()
+        await settle(page)
+        const chart = page.locator('.echarts-for-react').last()
+        await chart.scrollIntoViewIfNeeded()
+        await chart.hover()
+        await page.clock.runFor(500)
+        const tip = chart.locator(':scope > div').last()
+        for (const n of names[range]) await expect(tip).toContainText(n)
+        const values = (await tip.locator('span').allTextContents()).filter((s) => /^[\d,.-]+$/.test(s.trim()))
+        expect(values).toHaveLength(names[range].length)
+        for (const v of values) expect(v).toMatch(/^-?[\d,]+\.\d$/)
+      })
+    }
+  }
+})

@@ -3,7 +3,7 @@
 // 数据来源：ctrl 208 AirSensorDataHourGet 的小时数据。约定（docs/api/实测记录-1124.md、后端 11/24 答复）：
 // - start_time / end_time / date 都是毫秒；date 是该小时起点的毫秒时间戳，hour 是北京时间小时数；
 // - 65536 = 设备没有该数据（未初始化 / 无探头），-100 = 无效数据，二者都不参与统计（values.ts hourlyReading）；
-// - 统计值（平均 / 最大 / 最小 / 达标率）由前端从小时数据算（改动文档第 7 条，负责人 Q13 确认），不再有「超标时长」。
+// - 统计值（平均 / 最大 / 最小）由前端从小时数据算（改动文档第 7 条，负责人 Q13 确认），不再有「超标时长」。
 // 分时、分天一律按北京时间（UTC+8，无夏令时）切，与浏览器所在时区无关，保证 hour 字段与 date 对得上。
 import { hourlyReading } from '../../api/values'
 
@@ -146,7 +146,7 @@ export interface Limits { lo?: number; hi: number }
 export type Season = 'summer' | 'winter'
 /**
  * 季节（温度标准范围按季节切换）：按北京时间月份，5–10 月为夏季，其余为冬季。
- * 页面上的「标准范围」列、阈值虚线、达标率都用同一个时刻（统计窗口的结束时刻 = 取数时刻）判定。
+ * 页面上的「标准范围」列、阈值虚线、超标标红都用同一个时刻（统计窗口的结束时刻 = 取数时刻）判定。
  */
 export const seasonOf = (ms: number): Season => { const m = new Date(ms + CST_OFFSET_MS).getUTCMonth() + 1; return m >= 5 && m <= 10 ? 'summer' : 'winter' }
 
@@ -169,22 +169,13 @@ export const limitsText = (l: Limits, digits: number) => (l.lo !== undefined ? `
 
 /** 统计窗口里应有的小时数（按实际窗口：从 start 起到 end 为止的整点个数；24 小时档恒为 24） */
 export const expectedHours = (w: Pick<StatWindow, 'start' | 'end'>) => Math.max(0, Math.floor((w.end - w.start) / HOUR_MS) + 1)
-export const inRange = (l: Limits, v: number) => v <= l.hi && (l.lo === undefined || v >= l.lo)
 
-export interface SummaryRow extends Agg {
-  key: MetricKey
-  /** 达标率（%，整数）= 落在标准范围内的有效小时数 ÷ 有效小时数（口径经 Fable 复核，11/24） */
-  pct: number
-}
+export interface SummaryRow extends Agg { key: MetricKey }
 
-/** 指标统计汇总：对窗口内全部有效小时值计算（7 / 30 日也按小时值算，不是日均值再平均） */
-export function summarize(points: readonly HourPoint[], key: MetricKey, limits: Limits): SummaryRow | null {
-  const vs = points.map((p) => p[key])
-  const a = aggregate(vs)
-  if (!a) return null
-  const ok = vs.filter((v): v is number => v !== null && inRange(limits, v)).length
-  // 只有全部达标才显示 100%；否则向下取整（199/200 显示 99%，不会四舍五入成 100%）
-  return { key, ...a, pct: ok === a.n ? 100 : Math.floor((ok / a.n) * 100) }
+/** 指标统计汇总：对窗口内全部有效小时值计算（7 / 30 日也按小时值算，不是日均值再平均）；返回原始值，显示时才舍入 */
+export function summarize(points: readonly HourPoint[], key: MetricKey): SummaryRow | null {
+  const a = aggregate(points.map((p) => p[key]))
+  return a && { key, ...a }
 }
 
 export interface ChartSeries {

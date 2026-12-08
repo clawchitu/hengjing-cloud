@@ -1,4 +1,4 @@
-// 208 小时数据的统计计算：取数窗口（毫秒、北京时间分时分天）、无效值（65536 / -100 / 缺失）、平均 / 最值 / 达标率、按天聚合。
+// 208 小时数据的统计计算：取数窗口（毫秒、北京时间分时分天）、无效值（65536 / -100 / 缺失）、平均 / 最值、按天聚合。
 import { describe, expect, it } from 'vitest'
 import { decodeReply, encodeMessage } from '../../../api/ctrl'
 import * as pb from '../../../api/gen/ctrl200_pb.js'
@@ -11,7 +11,6 @@ import {
 const cst = (s: string) => Date.parse(s + '+08:00')
 // 实测记录：date 1795474800000 = 11/24 07:00 CST，hour = 7
 const NOW = cst('2026-11-24T07:42:10')
-const M = { temp: { lo: 24, hi: 27 }, co2: { hi: 1000 }, pm25: { hi: 35 } }
 const rec = (date: number, v: Partial<HourRecord> = {}): Partial<HourRecord> => ({
   id: 9, date, hour: new Date(date + 8 * HOUR_MS).getUTCHours(), temperature: 25, humidity: 50, dewPoint: 14, co2: 600, pm25: 10, ...v,
 })
@@ -74,8 +73,8 @@ describe('无效值', () => {
     const r = decodeReply(pb.TPAirSensorDataHourGetReplySchema, body) as { data: Partial<HourRecord>[] }
     expect(r.data[0].co2).toBe(0)
     const pts = toHourPoints(r.data, 9, windowOf('24小时', NOW))
-    expect(summarize(pts, 'co2', M.co2)).toMatchObject({ avg: 300, min: 0, n: 2 })
-    expect(summarize(pts, 'hum', { lo: 40, hi: 60 })).toMatchObject({ avg: 25, n: 2 })
+    expect(summarize(pts, 'co2')).toMatchObject({ avg: 300, min: 0, n: 2 })
+    expect(summarize(pts, 'hum')).toMatchObject({ avg: 25, n: 2 })
   })
 
   it('无效值不参与平均 / 最值', () => {
@@ -128,45 +127,31 @@ describe('toHourPoints：208 记录 → 窗口内的小时点', () => {
 })
 
 
-describe('summarize：指标统计汇总（平均 / 最大 / 最小 / 达标率）', () => {
+describe('summarize：指标统计汇总（平均 / 最大 / 最小）', () => {
   const w = windowOf('24小时', NOW)
   const at = (h: number) => cst('2026-11-24T00:00:00') + h * HOUR_MS
 
-  it('只算有效小时；达标率 = 有效小时里在标准范围内的比例', () => {
+  it('只算有效小时；结果里没有达标率', () => {
     const pts = toHourPoints([
-      rec(at(1), { temperature: 23 }), // 低于下限
+      rec(at(1), { temperature: 23 }),
       rec(at(2), { temperature: 25 }),
       rec(at(3), { temperature: 65536 }), // 无数据
       rec(at(4), { temperature: 26 }),
-      rec(at(5), { temperature: 28 }), // 高于上限
+      rec(at(5), { temperature: 28 }),
       rec(at(6), { temperature: -100 }), // 无效
     ], 9, w)
-    const r = summarize(pts, 'temp', M.temp)!
+    const r = summarize(pts, 'temp')!
     expect(r.n).toBe(4)
     expect(r.avg).toBeCloseTo(25.5)
     expect(r.max).toBe(28)
     expect(r.min).toBe(23)
-    expect(r.pct).toBe(50)
-  })
-
-  it('边界值算达标（≤ 上限、≥ 下限）；没有下限的只看上限', () => {
-    const pts = toHourPoints([rec(at(1), { temperature: 24, co2: 1000 }), rec(at(2), { temperature: 27, co2: 1001 })], 9, w)
-    expect(summarize(pts, 'temp', M.temp)!.pct).toBe(100)
-    expect(summarize(pts, 'co2', M.co2)!.pct).toBe(50)
-  })
-
-  it('达标率：只有全部达标才是 100%，否则向下取整（199/200 → 99%）', () => {
-    const pts = Array.from({ length: 200 }, (_, i) => ({ ts: i, temp: i === 0 ? 30 : 25, hum: null, dew: null, pm25: null, co2: null }))
-    expect(summarize(pts, 'temp', M.temp)!.pct).toBe(99)
-    expect(summarize(pts.slice(1), 'temp', M.temp)!.pct).toBe(100)
-    const third = [25, 25, 30].map((v, i) => ({ ts: i, temp: v, hum: null, dew: null, pm25: null, co2: null }))
-    expect(summarize(third, 'temp', M.temp)!.pct).toBe(66)
+    expect(Object.keys(r).sort()).toEqual(['avg', 'key', 'max', 'min', 'n'])
   })
 
   it('全是 65536（无探头）→ 该指标没有汇总行', () => {
     const pts = toHourPoints([rec(at(1), { pm25: 65536 }), rec(at(2), { pm25: 65536 })], 9, w)
-    expect(summarize(pts, 'pm25', M.pm25)).toBeNull()
-    expect(summarize([], 'temp', M.temp)).toBeNull()
+    expect(summarize(pts, 'pm25')).toBeNull()
+    expect(summarize([], 'temp')).toBeNull()
   })
 
   it('7 / 30 日按全部小时值算，不是日均值再平均', () => {
@@ -174,7 +159,7 @@ describe('summarize：指标统计汇总（平均 / 最大 / 最小 / 达标率�
     const d = (day: number, h: number) => cst('2026-11-18T00:00:00') + day * DAY_MS + h * HOUR_MS
     // 第一天 3 个小时都是 20，第二天 1 个小时 30：按小时平均 22.5，按日均再平均会是 25
     const pts = toHourPoints([rec(d(0, 1), { temperature: 20 }), rec(d(0, 2), { temperature: 20 }), rec(d(0, 3), { temperature: 20 }), rec(d(1, 1), { temperature: 30 })], 9, w7)
-    expect(summarize(pts, 'temp', M.temp)!.avg).toBeCloseTo(22.5)
+    expect(summarize(pts, 'temp')!.avg).toBeCloseTo(22.5)
   })
 })
 

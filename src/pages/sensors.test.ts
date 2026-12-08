@@ -24,11 +24,13 @@ import { __resetSessionViewForTests } from '../data/session'
 import { __resetSensorsForTests, HOUR_MS, HOURS_POLL_MS, SENSOR_POLL_MS, SENSOR_ROUTES, SENSOR_UNAVAILABLE_POLL_MS, useAirSensors, useSensorHours } from '../data/sensors'
 import Sensors from './Sensors'
 
+/** 最近一次渲染的图表 option（JSON 里没有函数，提示框格式化从这里取） */
+const lastChart = vi.hoisted(() => ({ option: undefined as { tooltip: { valueFormatter: (v: unknown) => string } } | undefined }))
 // ECharts 在 jsdom 里量不到尺寸：换成一个把 option 挂在属性上的占位，断言系列数据
 vi.mock('../components/legacy', async (orig) => {
   const m = await orig<typeof import('../components/legacy')>()
   const { createElement: h } = await import('react')
-  return { ...m, Chart: ({ option }: { option: unknown }) => h('div', { 'data-testid': 'chart', 'data-option': JSON.stringify(option) }) }
+  return { ...m, Chart: ({ option }: { option: unknown }) => (lastChart.option = option as typeof lastChart.option, h('div', { 'data-testid': 'chart', 'data-option': JSON.stringify(option) })) }
 })
 
 beforeAll(() => {
@@ -160,7 +162,7 @@ describe('数据与统计', () => {
     expect(document.body.textContent).not.toMatch(/65,?536/)
   })
 
-  it('汇总：平均 / 最大 / 最小 / 达标率由 208 小时数据算，无效值不参与；没有「超标时长 / 超标天数」列', async () => {
+  it('汇总：平均 / 最大 / 最小由 208 小时数据算，无效值不参与；没有「达标率 / 超标时长 / 超标天数」', async () => {
     backend({
       '/ctrl/air-sensor-get': () => body207([KC2]),
       '/ctrl/air-sensor-data-hour-get': () => body208([
@@ -172,17 +174,16 @@ describe('数据与统计', () => {
     mount()
     const row = (await within(await screen.findByText('指标统计汇总').then((e) => e.closest('[data-slot=card]') as HTMLElement)).findByText('温度 (°C)')).closest('tr')!
     const cells = [...row.querySelectorAll('td')].map((td) => td.textContent)
-    // 11 月是冬季：温度标准范围 18 – 22，23 / 25 / 26 / 28 都不达标
-    // 有效 4 小时不到应有 24 小时的一半：照样显示达标率，下面加灰字「有效 4/24 小时」
-    expect(cells).toEqual(['温度 (°C)', '25.5', '28.0', '23.0', '18 – 22', '0%有效 4/24 小时'])
+    // 11 月是冬季：温度标准范围 18 – 22，最大值 28 超标标红
+    // 有效 4 小时不到应有 24 小时的一半：指标名下面加灰字「有效 4/24 小时」
+    expect(cells).toEqual(['温度 (°C)有效 4/24 小时', '25.5', '28.0', '23.0', '18 – 22'])
+    expect(row.querySelectorAll('td')[2].classList.contains('red')).toBe(true)
     const heads = [...summaryTable().querySelectorAll('th')].map((th) => th.textContent)
-    expect(heads).toEqual(['指标', '平均值', '最大值', '最小值', '标准范围', '达标率'])
-    // 达标率表头带口径说明（键盘可聚焦，读屏可读）
-    expect(within(summaryTable()).getByRole('img', { name: '达标率口径：统计时段内，小时读数落在标准范围内的时间占比；无数据的小时不计入。温度标准范围分冬夏（5–10 月为夏季），季节按统计窗口结束时刻判定。' }).tabIndex).toBe(0)
-    expect(document.body.textContent).not.toMatch(/超标时长|超标天数/)
+    expect(heads).toEqual(['指标', '平均值', '最大值', '最小值', '标准范围'])
+    expect(document.body.textContent).not.toMatch(/达标率|超标时长|超标天数/)
   })
 
-  it('达标率：夏季按 24 – 26；有效小时为 0 显示「—」；数据过半不显示「有效 N/M」；没装探头的指标整行隐藏', async () => {
+  it('汇总：夏季按 24 – 26；有效小时为 0 显示「—」；数据过半不显示「有效 N/M」；没装探头的指标整行隐藏', async () => {
     vi.setSystemTime(cst('2026-07-10T12:30:00'))
     const at = (back: number, v: object) => ({ ...hourRec(KC2.id, 0, v), date: cst('2026-07-10T12:00:00') - back * HOUR_MS })
     backend({
@@ -195,10 +196,10 @@ describe('数据与统计', () => {
     mount()
     const t = await within(await screen.findByText('指标统计汇总').then((e) => e.closest('[data-slot=card]') as HTMLElement)).findByText('温度 (°C)')
     const cells = [...t.closest('tr')!.querySelectorAll('td')].map((td) => td.textContent)
-    expect(cells).toEqual(['温度 (°C)', '25.5', '27.0', '25.0', '24 – 26', '76%'])
+    expect(cells).toEqual(['温度 (°C)', '25.5', '27.0', '25.0', '24 – 26'])
     const co2 = [...within(summaryTable()).getByText('CO₂ (ppm)').closest('tr')!.querySelectorAll('td')].map((td) => td.textContent)
-    // 装了探头但没有有效小时：照常出行，达标率「—」，灰字「有效 0/24 小时」
-    expect(co2).toEqual(['CO₂ (ppm)', '—', '—', '—', '≤ 800', '—有效 0/24 小时'])
+    // 装了探头但没有有效小时：照常出行，数值「—」，指标名下灰字「有效 0/24 小时」
+    expect(co2).toEqual(['CO₂ (ppm)有效 0/24 小时', '—', '—', '—', '≤ 800'])
     expect(within(summaryTable()).queryByText('PM2.5 (μg/m³)')).toBeNull()
   })
 
@@ -277,11 +278,46 @@ describe('数据与统计', () => {
       '数据时间,2026-11-24 07:42',
     ])
     const csv = lines.join('\n')
-    expect(csv).toContain('温度 (°C),25.0,25.0,25.0,18 – 22,0%,1,24')
-    expect(csv).toContain('CO₂ (ppm),900,900,900,≤ 800,0%,1,24')
-    expect(csv).toContain('达标率口径,统计时段内，小时读数落在标准范围内的时间占比；无数据的小时不计入。温度标准范围分冬夏（5–10 月为夏季），季节按统计窗口结束时刻判定。')
-    expect(lines).toContain('指标,平均值,最大值,最小值,标准范围,达标率,有效小时数,应有小时数')
-    expect(csv).not.toContain('超标')
+    expect(csv).toContain('温度 (°C),25.0,25.0,25.0,18 – 22,1,24')
+    expect(csv).toContain('CO₂ (ppm),900.0,900.0,900.0,≤ 800,1,24')
+    expect(lines).toContain('指标,平均值,最大值,最小值,标准范围,有效小时数,应有小时数')
+    expect(csv).not.toMatch(/达标率|超标/)
+  })
+
+  it('一位小数：五个指标的汇总和 CSV 都四舍五入到一位，先算后舍；提示框同口径、图上的点不舍；实时读数不变', async () => {
+    let blob: Blob | undefined
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (b: Blob) => { blob = b; return 'blob:x' }, revokeObjectURL: () => {} }))
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    backend({
+      '/ctrl/air-sensor-get': () => body207([KC2]),
+      '/ctrl/air-sensor-data-hour-get': () => body208([
+        hourRec(KC2.id, 2, { temperature: 22.04, humidity: 50.15, dewPoint: -0.04, pm25: 10, co2: 1200 }),
+        hourRec(KC2.id, 1, { temperature: 22.04, humidity: 50.15, dewPoint: -0.04, pm25: 10, co2: 1200 }),
+        hourRec(KC2.id, 0, { temperature: 22.14, humidity: 50.15, dewPoint: -0.04, pm25: 11, co2: 1201 }),
+      ]),
+    })
+    await signIn('u', 'pw', true)
+    mount()
+    await within((await screen.findByText('指标统计汇总')).closest('[data-slot=card]') as HTMLElement).findByText('温度 (°C)')
+    const values = [...summaryTable().querySelectorAll('tbody tr')].map((tr) => [...tr.querySelectorAll('td')].slice(1, 4).map((td) => td.textContent))
+    expect(values).toEqual([
+      ['22.1', '22.1', '22.0'], // 平均 22.0733；先舍后算会得 22.0
+      ['50.2', '50.2', '50.2'],
+      ['0.0', '0.0', '0.0'],
+      ['10.3', '11.0', '10.0'],
+      ['1,200.3', '1,201.0', '1,200.0'],
+    ])
+    expect([22.25, 1200, null].map((v) => lastChart.option!.tooltip.valueFormatter(v))).toEqual(['22.3', '1,200.0', '-'])
+    expect(chartOption().series[0].data.at(-1)).toBeCloseTo(22.14, 4)
+    const card = screen.getByText('KC2', { selector: 'b' }).closest('.sensor') as HTMLElement
+    expect(within(card).getByText('55%')).toBeTruthy()
+    expect(within(card).getByText('580')).toBeTruthy()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出' })) })
+    const csv = await blob!.text()
+    expect(csv).toContain('温度 (°C),22.1,22.1,22.0,18 – 22,3,24')
+    expect(csv).toContain('湿度 (%RH),50.2,50.2,50.2,40 – 60,3,24')
+    expect(csv).toContain('露点 (°C),0.0,0.0,0.0,≤ 17.0,3,24')
+    expect(csv).toContain('CO₂ (ppm),1200.3,1201.0,1200.0,≤ 800,3,24')
   })
 
   it('统计指标由 208 的有效数据决定：207 的 PM2.5 为 65536（卡片隐藏），208 有历史值时统计照样显示', async () => {
@@ -368,7 +404,7 @@ describe('三态', () => {
     await screen.findByText('该时段暂无数据')
     expect(within(summaryTable()).queryByText('该时段暂无统计数据')).toBeNull()
     const cells = [...within(summaryTable()).getByText('温度 (°C)').closest('tr')!.querySelectorAll('td')].map((td) => td.textContent)
-    expect(cells).toEqual(['温度 (°C)', '—', '—', '—', '18 – 22', '—有效 0/24 小时'])
+    expect(cells).toEqual(['温度 (°C)有效 0/24 小时', '—', '—', '—', '18 – 22'])
     expect(within(summaryTable()).getAllByText('有效 0/24 小时')).toHaveLength(5)
     expect((screen.getByRole('button', { name: '导出' }) as HTMLButtonElement).disabled).toBe(false)
   })
@@ -603,8 +639,8 @@ describe('207 真实解码形状：-100 过滤，合法负值保留', () => {
     await screen.findByTestId('chart')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出' })) })
     const csv = await blob!.text()
-    expect(csv).toContain('温度 (°C),-3.5,-3.5,-3.5,18 – 22,0%,1,24')
-    expect(csv).toContain('露点 (°C),-12.0,-12.0,-12.0,≤ 17.0,100%,1,24')
+    expect(csv).toContain('温度 (°C),-3.5,-3.5,-3.5,18 – 22,1,24')
+    expect(csv).toContain('露点 (°C),-12.0,-12.0,-12.0,≤ 17.0,1,24')
   })
 })
 

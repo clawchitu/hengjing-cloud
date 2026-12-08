@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { statTooltipValue } from '@/lib/round'
 import { showToast, useConfirm } from '../app/feedback'
 import { useCapabilities, useCurrentProject, type Project } from '../data/org'
 import { isApiError } from '../api/errors'
@@ -663,7 +664,7 @@ export default function Thermostat() {
 
 function roomChart({ xs, rows, hourly }: ChartData) {
   return {
-    tooltip,
+    tooltip: { ...tooltip, valueFormatter: statTooltipValue },
     legend: { top: 0, left: 10, icon: 'rect', itemWidth: 22, itemHeight: 3, textStyle: { color: '#64748b', fontSize: 11 }, data: ['温度 °C', '露点 °C', '湿度 %'] },
     grid: { left: 36, right: 46, top: 38, bottom: 28 },
     xAxis: { type: 'category' as const, data: xs, boundaryGap: false, axisLabel: { ...axis.label, interval: hourly ? 2 : 'auto' as const }, axisLine: axis.line, axisTick: { show: false } },

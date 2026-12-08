@@ -15,7 +15,6 @@ setConfig({ apiBase: TEST_API_ORIGIN, dataSource: 'real' })
 if (getConfig().apiEnv !== 'test') throw new Error('联调脚本只允许连测试环境')
 
 const TEST_CODES = ['260911001', '240829001']
-const LIMITS = { temp: { lo: 24, hi: 27 }, hum: { lo: 40, hi: 60 }, dew: { hi: 17 }, pm25: { hi: 35 }, co2: { hi: 1000 } }
 interface CtrlProject { id: string; code?: string; name?: string; online?: boolean; app_code?: string | number }
 
 async function login(service: string) {
@@ -50,11 +49,11 @@ describe('S8 空气传感器只读联调', () => {
           try {
             const recs = await realSensorSource.hours(p.id, s.id, w.start, w.end)
             const pts = toHourPoints(recs, s.id, w)
-            const sum = METRIC_KEYS.map((k) => summarize(pts, k, LIMITS[k])).filter(Boolean)
+            const sum = METRIC_KEYS.map((k) => summarize(pts, k)).filter(Boolean)
             const ch = chartSeries(pts, 'temp', w)
             console.log(`  ${s.name}(${s.id}) ${range}：start ${w.start}（${timeLabel(w.start)}）end ${w.end}，原始 ${recs.length} 条，窗口内 ${pts.length} 小时，耗时 ${Date.now() - t0}ms`)
             console.log(`    记录 date/hour：${recs.slice(0, 4).map((x) => `${x.date}/${x.hour}`).join(' ')}${recs.length > 4 ? ' …' : ''}`)
-            console.log(`    汇总：${sum.map((x) => `${x!.key} avg ${x!.avg.toFixed(1)} max ${x!.max} min ${x!.min} 达标 ${x!.pct}% n ${x!.n}`).join('；')}`)
+            console.log(`    汇总：${sum.map((x) => `${x!.key} avg ${x!.avg.toFixed(1)} max ${x!.max} min ${x!.min} n ${x!.n}`).join('；')}`)
             console.log(`    图：${ch.labels.length} 个槽位，有数据 ${(ch.hourly ?? ch.daily!.avg).filter((v) => v !== null).length} 个`)
             for (const x of recs) expect(String(x.date)).toHaveLength(13) // 毫秒
           } catch (e) {
