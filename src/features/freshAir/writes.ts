@@ -101,9 +101,7 @@ export function runFreshAirSet(o: FreshAirOp): Promise<RunResult> {
       if (!cur || cur.id !== p.id || cur.online !== true) return { ok: false, reason: '当前项目已变化或已离线' }
       const w = o.writable()
       if (w) return { ok: false, reason: w }
-      // 202 的开关（设备状态）：只用于 202 / 210 开关不一致时不按「设备已关闭」拦（edit.ts deviceOff）
-      const unitOn = (r.units.data ?? []).find((x) => x.id === o.deviceId)?.switch === 1
-      const again = build204(s.view, s.raw, o.confirmed.draft, { online: true, fresh: true, connected: true, writable: null, unitOn })
+      const again = build204(s.view, s.raw, o.confirmed.draft, { online: true, fresh: true, connected: true, writable: null })
       if (!again.ok) return { ok: false, reason: again.reason }
       // 整份 210 原始读数（含没改的项、name、can_change，-1 / 65536 / -100 按原值，数值不取整）必须与确认时完全相同
       if (!sameQuery(again.query, o.confirmed.query) || !sameRaw210(s.raw, o.confirmed.raw)) return { ok: false, reason: '确认后重新读取到的新风设置与确认时不一致' }

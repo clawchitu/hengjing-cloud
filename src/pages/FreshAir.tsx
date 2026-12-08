@@ -324,7 +324,7 @@ function Stepper({ f, label, unit, digits, s, draft, ctx, frozen, onEdit }: Edit
 function SettingsEditor(p: EditorProps) {
   const { s, draft } = p
   const ct = shownOf(s, draft, 'controlType')
-  const off = deviceOff(s, draft, p.ctx)
+  const off = deviceOff(s, draft)
   const mismatch = switchMismatch(s, p.ctx)
   return (
     <>

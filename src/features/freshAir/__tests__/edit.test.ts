@@ -65,43 +65,31 @@ describe('panelBlock / editBlock', () => {
     expect(editBlock(view({ switch: -1 }), null, 'windSpeed', CTX)).toBeNull()
   })
 
-  it('202 说设备开着、210 开关读到关（读数不一致）：按 202 处理，不拦其他项；202 说关或不知道时照旧拦', () => {
+  it('202 说设备开着、210 开关读到关（读数不一致）：只提示，不放开编辑——能不能改仍只看 210', () => {
     const s = view({ switch: 0 })
     const on = { ...CTX, unitOn: true }
     expect(switchMismatch(s, on)).toBe(true)
-    expect(deviceOff(s, null, on)).toBe(false)
-    for (const f of ['controlType', 'humiditySet', 'windSpeed', 'switch'] as const) expect(editBlock(s, null, f, on), f).toBeNull()
-    for (const unitOn of [false, null, undefined]) {
-      expect(switchMismatch(s, { unitOn })).toBe(false)
-      expect(editBlock(s, null, 'windSpeed', { ...CTX, unitOn })).toBe(TEXT_DEVICE_OFF)
-    }
+    expect(deviceOff(s, null)).toBe(true)
+    for (const f of ['controlType', 'humiditySet', 'windSpeed'] as const) expect(editBlock(s, null, f, on), f).toBe(TEXT_DEVICE_OFF)
+    expect(editBlock(s, null, 'switch', on)).toBeNull()
+    // 草稿里开机后其他项可改（和没有不一致时一样）
+    const d = editDraft(s, null, 'switch', 1, on)
+    expect(deviceOff(s, d)).toBe(false)
+    expect(editBlock(s, d, 'windSpeed', on)).toBeNull()
+    for (const unitOn of [false, null, undefined]) expect(switchMismatch(s, { unitOn })).toBe(false)
     // 两边都是开、或 210 的开关读不出来：不算不一致
     expect(switchMismatch(view(), on)).toBe(false)
     expect(switchMismatch(view({ switch: -1 }), on)).toBe(false)
   })
 
-  it('读数不一致时用户在草稿里明确选了关：按关处理，其他改动去掉', () => {
-    const s = view({ switch: 0 })
-    const on = { ...CTX, unitOn: true }
-    let d = editDraft(s, null, 'windSpeed', 1, on)
-    expect(d.values).toEqual({ windSpeed: 1 })
-    // 开关读数已经是 0，点「关」等于没改：不进草稿，其他改动保留
-    d = editDraft(s, d, 'switch', 0, on)
-    expect(deviceOff(s, d, on)).toBe(false)
-    expect(build204(s, raw({ switch: 0 }), d, on)).toMatchObject({ ok: true, changed: ['windSpeed'] })
-  })
-
-  it('12/8 实测 260911001（210 没带 switch = 关，202 是开）：能改露点，204 只带露点和控制类型', () => {
+  it('12/8 实测 260911001（210 没带 switch = 关）：不管 202 怎么说，露点都不能改、不组装 204；先开机可以', () => {
     const s = toSettingsView(LIVE, ID_260911001)
-    const on = { ...CTX, unitOn: true }
-    expect(switchMismatch(s, on)).toBe(true)
-    expect(editBlock(s, null, 'dewPoint', CTX)).toBe(TEXT_DEVICE_OFF)
-    const d = editDraft(s, null, 'dewPoint', 13.5, on)
-    const r = build204(s, LIVE, d, on)
-    expect(r).toMatchObject({ ok: true, changed: ['dewPoint'] })
-    expect(r.ok && r.query).toEqual({ id: ID_260911001, name: 'TXFS500', controlType: 1, dewPoint: 13.5, humiditySet: -1, windSpeed: -1, switch: -1 })
-    // 没有 202 的开关状态时（预检读不到）不放行
-    expect(build204(s, LIVE, d, CTX)).toMatchObject({ ok: false })
+    for (const ctx of [CTX, { ...CTX, unitOn: true }]) {
+      expect(editBlock(s, null, 'dewPoint', ctx)).toBe(TEXT_DEVICE_OFF)
+      expect(build204(s, LIVE, { ...newDraft(s), values: { dewPoint: 13.5 } }, ctx)).toMatchObject({ ok: false })
+    }
+    const r = build204(s, LIVE, editDraft(s, null, 'switch', 1, CTX), CTX)
+    expect(r.ok && r.query).toEqual({ id: ID_260911001, name: 'TXFS500', controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: -1, switch: 1 })
   })
 })
 

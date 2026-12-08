@@ -144,12 +144,10 @@ describe('露点、湿度的可设范围（setpointRange）', () => {
   it('控制屏给了 min / max 就用它', () => {
     expect(setpointRange('dewPoint', { value: 13, min: 13, max: 18 })).toEqual({ min: 13, max: 18, step: 0.5, reported: true })
     expect(setpointRange('humiditySet', { value: 55, min: 45, max: 60 })).toEqual({ min: 45, max: 60, step: 1, reported: true })
-    // 0 是合法的下限（后端省略值为 0 的字段）
-    expect(setpointRange('humiditySet', { value: 20, max: 30 })).toEqual({ min: 0, max: 30, step: 1, reported: true })
   })
   it.each([
     ['SetData 缺失', undefined], ['null', null], ['min、max 都没给（都按 0）', { value: 13 }], ['min = max', { min: 15, max: 15 }], ['min > max', { min: 18, max: 13 }],
-    ['max 没给', { min: 13 }], ['-1', { min: -1, max: 18 }], ['-100', { min: 13, max: -100 }], ['65536', { min: 13, max: 65536 }], ['NaN', { min: Number.NaN, max: 18 }],
+    ['max 没给', { min: 13 }], ['min 没给（只有 max）', { value: 13, max: 18 }], ['min 是 0', { min: 0, max: 18 }], ['-1', { min: -1, max: 18 }], ['-100', { min: 13, max: -100 }], ['65536', { min: 13, max: 65536 }], ['NaN', { min: Number.NaN, max: 18 }],
     ['Infinity', { min: 13, max: Number.POSITIVE_INFINITY }], ['负数', { min: -5, max: 18 }], ['大于 100', { min: 13, max: 255 }], ['字符串', { min: '13', max: '18' }],
     ['收到步长上之后不到两个值', { min: 13.1, max: 13.9 }],
   ])('%s → 默认范围，reported = false', (_n, d) => {

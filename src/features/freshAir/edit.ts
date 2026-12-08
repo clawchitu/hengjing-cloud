@@ -10,7 +10,6 @@
 //      其中「最近一次读取失败」只禁用编辑和下发、不清草稿（见 reconcileDraft）；
 //   2. 读数上不能设置（fieldBlock：-1、无效读数、control_type 连带）；
 //   3. 设备开关为关（读数或草稿）：只能改开关（方案 A7，照 201）；开关读数不可设置 / 无效时不按关处理；
-//      210 读到关但 202 说设备开着时也不按关处理（deviceOff）；
 //   4. can_change = false：控制类型不可切换；
 //   5. 露点设定、湿度设定二选一：只有当前（草稿优先）控制类型对应的那一项能改。
 import { buildRunningCtrlSet, type WriteQuery } from '@/api/ctrl'
@@ -27,13 +26,10 @@ export interface FaDraft {
   base: Record<Field204, number | null>
 }
 
-/** 面板上下文：writable 为 null 表示可以下发，否则是只读的原因（开关关着、没有权限） */
+/** 面板上下文：writable 为 null 表示可以下发，否则是只读的原因（功能开关 freshAirWrite 关着、没有权限） */
 export interface FaCtx {
   online: boolean; fresh: boolean; connected: boolean; writable: string | null
-  /**
-   * 202 里这台设备的开关（设备状态）：true 开、false 关、null / 不给 = 不知道。
-   * 只用来处理 202 与 210 的开关读数不一致（见 deviceOff）
-   */
+  /** 202 里这台设备的开关（设备状态）：true 开、false 关、null / 不给 = 不知道。只用来提示读数不一致（switchMismatch），不影响能不能改 */
   unitOn?: boolean | null
 }
 
@@ -43,7 +39,7 @@ export const TEXT_OFFLINE = '项目离线，不能设置'
 export const TEXT_STALE = '运行设置读数暂时获取失败，恢复后可下发'
 export const TEXT_DISCONNECTED = '设备未连接，不能设置'
 export const TEXT_DEVICE_OFF = '设备已关闭，请先开启再设置'
-export const TEXT_SWITCH_MISMATCH = '开关读数不一致：设备状态为「开」，运行设置读到「关」。按设备状态处理，可以继续设置'
+export const TEXT_SWITCH_MISMATCH = '开关读数不一致：设备状态为「开」，运行设置读到「关」。以运行设置为准，需要先开启再设置'
 export const TEXT_CT_LOCKED = '该设备的控制类型不可切换'
 export const TEXT_DEW_INACTIVE = '当前为湿度控制，露点设定不生效'
 export const TEXT_HUM_INACTIVE = '当前为露点控制，湿度设定不生效'
@@ -66,18 +62,16 @@ export function panelBlock(ctx: FaCtx): string | null {
 }
 
 /**
- * 202 说设备开着、210 的开关读到关（12/8 在 260911001 实测到；210 这次回包里没带 switch，疑似控制屏没上报，已问后端）。
- * 这时不按「设备已关闭」拦其他项：按 202 的设备状态处理。用户在草稿里明确选了关的不算
+ * 202 说设备开着、210 的开关读到关（12/8 在 260911001 实测到）。只用于在面板上提示一句，不放开编辑：
+ * 12/8 真机测试看到这块屏的 202 读数会在两个项目的值之间跳，202 的「开」不可靠；而设备关着时下发露点会出异常（控制类型被改掉）。
+ * 所以能不能改仍只看 210（deviceOff）
  */
 export const switchMismatch = (s: SettingsView, ctx: Pick<FaCtx, 'unitOn'>) =>
   ctx.unitOn === true && s.fields.switch.state === 'settable' && s.fields.switch.value === 0
 
-/** 设备按「关」处理（只能改开关）：草稿里选了关；或读数是关，且 202 没有说它开着 */
-export function deviceOff(s: SettingsView, d: FaDraft | null | undefined, ctx: Pick<FaCtx, 'unitOn'>): boolean {
-  if (s.fields.switch.state !== 'settable' || shownOf(s, d, 'switch') !== 0) return false
-  const drafted = !!d && d.deviceId === s.deviceId && d.values.switch === 0
-  return drafted || !switchMismatch(s, ctx)
-}
+/** 设备按「关」处理（只能改开关）：210 的开关读数或草稿是关。开关读数不可设置 / 无效时不按关处理 */
+export const deviceOff = (s: SettingsView, d: FaDraft | null | undefined): boolean =>
+  s.fields.switch.state === 'settable' && shownOf(s, d, 'switch') === 0
 
 /** 某一项的当前显示值：草稿优先，其次读数 */
 export const shownOf = (s: SettingsView, d: FaDraft | null | undefined, f: Field204): number | null =>
@@ -89,7 +83,7 @@ export function editBlock(s: SettingsView, d: FaDraft | null | undefined, f: Fie
   if (p) return p
   const r = fieldBlock(s, f)
   if (r) return r
-  if (f !== 'switch' && deviceOff(s, d, ctx)) return TEXT_DEVICE_OFF
+  if (f !== 'switch' && deviceOff(s, d)) return TEXT_DEVICE_OFF
   if (f === 'controlType' && !s.canChange) return TEXT_CT_LOCKED
   if (f === 'dewPoint' && shownOf(s, d, 'controlType') !== 1) return TEXT_DEW_INACTIVE
   if (f === 'humiditySet' && shownOf(s, d, 'controlType') !== 0) return TEXT_HUM_INACTIVE

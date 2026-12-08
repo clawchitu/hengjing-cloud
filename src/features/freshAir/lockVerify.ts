@@ -26,7 +26,7 @@ export const record204 = (q: WriteQuery<204>, limits?: SetpointLimits): SentReco
 })
 
 /** 核对只用到 202 每条的 id 和 is_connected */
-export type Units202 = { data?: ReadonlyArray<Pick<Raw202['data'][number], 'id'> & Partial<Pick<Raw202['data'][number], 'isConnected' | 'switch'>>> }
+export type Units202 = { data?: ReadonlyArray<Pick<Raw202['data'][number], 'id'> & Partial<Pick<Raw202['data'][number], 'isConnected'>>> }
 /** 核对用的一次读数：202 原始回包 + 210 原始回包（null = 210 回包 id 不符、空回包或「不支持」） */
 export interface Verify204Read { units: Units202; settings: Raw210 | null }
 

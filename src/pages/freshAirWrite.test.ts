@@ -266,33 +266,17 @@ describe('可改项', () => {
     expect(opt('控制类型', '露点控制').disabled).toBe(true)
   })
 
-  it('202 说开着、210 开关读到关（12/8 实测 260911001 的情形）：提示读数不一致，不按「设备已关闭」拦；改风速能发，预检也按 202 放行', async () => {
+  it('202 说开着、210 开关读到关：提示读数不一致，但仍按运行设置拦（只能先开机），不发 204', async () => {
     r210 = S210({ switch: 0 })
     const be = backend()
     await open()
     expect(panel().textContent).toContain(TEXT_SWITCH_MISMATCH)
-    expect(panel().textContent).not.toContain(TEXT_DEVICE_OFF)
+    expect(panel().textContent).toContain(TEXT_DEVICE_OFF)
     expect(panel().querySelector('[data-hint="switch-mismatch"]')!.getAttribute('role')).toBe('note')
-    expect(opt('风速', '高').disabled).toBe(false)
-    expect(stepBtn('湿度设定升高').disabled).toBe(false)
-    fireEvent.click(opt('风速', '高'))
-    fireEvent.click(sendBtn())
-    await confirmOk()
-    await waitFor(() => expect(writes(be)).toHaveLength(1))
-    expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: 1, switch: -1 })
-    await waitFor(() => expect(toasts()).toContain('TXFS500 已生效：风速 高'))
-  })
-
-  it('读数不一致时预检发现 202 也变成关：不发 204', async () => {
-    r210 = S210({ switch: 0 })
-    const be = backend()
-    await open()
-    fireEvent.click(opt('风速', '高'))
-    fireEvent.click(sendBtn())
-    const dlg = await dialog()
-    units = [UNIT({ switch: 0 })]
-    fireEvent.click(within(dlg).getByRole('button', { name: '确认下发' }))
-    await flush(200)
+    expect(opt('风速', '高').disabled).toBe(true)
+    expect(stepBtn('湿度设定升高').disabled).toBe(true)
+    expect(sendBtn().disabled).toBe(true)
+    expect(opt('开关', '开').disabled).toBe(false)
     expect(writes(be)).toHaveLength(0)
   })
 })
@@ -322,6 +306,17 @@ describe('露点、湿度的可设范围（12/8：用控制屏给的 min / max�
     await confirmOk()
     await waitFor(() => expect(writes(be)).toHaveLength(1))
     expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: -1, humiditySet: 45, windSpeed: -1, switch: -1 })
+  })
+
+  it('控制屏给的范围比默认宽（湿度 45–70）：界面放行的 62 写锁也放行（范围随核对数据交给写锁），204 发得出去', async () => {
+    r210 = { ...S210(), dewPoint: { value: 13, min: 13, max: 18 }, humiditySet: { value: 61, min: 45, max: 70 } }
+    const be = backend()
+    await open()
+    fireEvent.click(stepBtn('湿度设定升高'))
+    fireEvent.click(sendBtn())
+    await confirmOk()
+    await waitFor(() => expect(writes(be)).toHaveLength(1))
+    expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: -1, humiditySet: 62, windSpeed: -1, switch: -1 })
   })
 
   it('露点控制：改露点时 204 带 control_type = 1；到 18 不能再升', async () => {

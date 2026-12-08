@@ -45,15 +45,16 @@ export const DEFAULT_LIMITS: Readonly<Record<Setpoint, Readonly<SetRange>>> = Ob
 })
 
 /**
- * 210 的 dew_point / humidity_set（SetData）→ 可设范围。min、max 任一缺失、不是有限数、是无效读数（-1、-100、65536）、
- * 小于 0 或大于 100，或 min ≥ max → 整体用默认范围（不拿半个范围拼；和写锁 validLimits 认的结构一致）。0 是合法的下限（后端省略值为 0 的字段，所以 min 缺失按 0）。
+ * 210 的 dew_point / humidity_set（SetData）→ 可设范围。min、max 任一缺失或是 0（后端省略值为 0 的字段，缺失和 0 分不出来；
+ * 露点、湿度的下限也不会是 0）、不是有限数、是无效读数（-1、-100、65536）、小于 0 或大于 100，或 min ≥ max → 整体用默认范围
+ * （不拿半个范围拼；和写锁 validLimits 认的结构一致）。
  * min / max 不在步长上时向范围内收（13.2–17.8 → 13.5–17.5），不越界；收完不到两个可设的值时也用默认范围
  */
 export function setpointRange(f: Setpoint, d: unknown): SetpointRange {
   const def = DEFAULT_LIMITS[f]
   if (!d || typeof d !== 'object') return { ...def, reported: false }
   const { min: lo = 0, max: hi = 0 } = d as { min?: unknown; max?: unknown }
-  const bad = (v: unknown) => typeof v !== 'number' || !Number.isFinite(v) || v === UNCHANGED || v === NO_DATA || v === INVALID_HOURLY || v < 0 || v > 100
+  const bad = (v: unknown) => typeof v !== 'number' || !Number.isFinite(v) || v === UNCHANGED || v === NO_DATA || v === INVALID_HOURLY || v <= 0 || v > 100
   if (bad(lo) || bad(hi) || (lo as number) >= (hi as number)) return { ...def, reported: false }
   const { step } = def
   const snap = (v: number, up: boolean) => { const k = v / step; const r = Math.round(k); return (Math.abs(k - r) < 1e-6 ? r : up ? Math.ceil(k) : Math.floor(k)) * step }
