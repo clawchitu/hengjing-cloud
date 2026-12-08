@@ -148,6 +148,17 @@ describe('列表', () => {
     expect(main().textContent).not.toContain('gone-project-id')
   })
 
+  it('操作内容原样放进页面：首尾空白、连续空格、换行都在（样式 .logs-text 是 pre-wrap，浏览器用例查实际呈现）', async () => {
+    const RAW = '  第一行\n   第二行  两个空格  '
+    backend(() => json({ total: '1', entities: [entity(0, { content: [{ content: RAW, result: 1 }, { content: '   ', result: 1 }] })] }))
+    await open()
+    const texts = [...document.querySelectorAll('.logs-items .logs-text')]
+    expect(texts).toHaveLength(1)
+    expect(texts[0].textContent).toBe(RAW)
+    // 纯空白当作没有内容
+    expect([...document.querySelectorAll('.logs-items > div')].map((d) => d.textContent)).toEqual([RAW, '成功', '—', '成功'])
+  })
+
   it('一条记录超过 8 个操作：先显示 8 个，按钮写明其余几条、含几条失败；点开全部显示', async () => {
     backend(() => json({ total: '1', entities: [entity(0, { content: Array.from({ length: 11 }, (_, k) => ({ content: `第 ${k + 1} 项`, result: k === 9 ? 2 : 1, ...(k === 9 ? { fail_reason: '超时' } : {}) })) })] }))
     await open()
@@ -342,6 +353,7 @@ describe('四种状态', () => {
     await click(pageBtn('下一页'))
     expect(box()).toBeNull()
     expect(rows().map((r) => r.textContent)).toEqual([LOGS_TEXT.emptyPage])
+    expect(document.querySelector('.pager')!.textContent).toContain('共 47 条，显示 0')
     await click(pageBtn('3'))
     expect(logCalls(be).at(-1)!.body).toEqual({ page_options: { page: 3, limit: 20 } })
     expect(rows()).toHaveLength(7)

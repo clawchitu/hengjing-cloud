@@ -40,7 +40,8 @@ function ItemRow({ it }: { it: LogItem }) {
   return (
     <>
       <div>
-        {it.text.trim() ? it.text : <span className="faint">—</span>}
+        {/* 原样显示：连续空格和换行不折叠（.logs-text 是 pre-wrap） */}
+        {it.text.trim() ? <span className="logs-text">{it.text}</span> : <span className="faint">—</span>}
         {it.result === 'fail' && <span className="reason">{it.failReason || LOGS_TEXT.noReason}</span>}
       </div>
       <div><Badge variant={r.variant}>{r.label}</Badge></div>
@@ -99,7 +100,7 @@ export default function Logs() {
           </TableBody>
         </Table>
         <Pager total={total} page={page} size={LOG_PAGE_SIZE} onPage={setPage} disabled={turning}
-          label={<>共 <b className="num" style={{ color: 'var(--text-2)' }}>{total}</b> 条，显示 <span className="num">{turning ? '…' : `${from}-${to}`}</span></>} />
+          label={<>共 <b className="num" style={{ color: 'var(--text-2)' }}>{total}</b> 条，显示 <span className="num">{turning ? '…' : rows.length ? `${from}-${to}` : '0'}</span></>} />
       </Card>
     </div>
   )

@@ -41,6 +41,15 @@ test.describe('操作日志', () => {
     await expect(rows.nth(5).locator('td').nth(3)).toHaveText('—')
   })
 
+  test('操作内容里的换行和连续空格照原样呈现，不折叠', async ({ page }) => {
+    const text = page.locator('.logs-table tbody tr').nth(6).locator('.logs-text')
+    expect(await text.evaluate((n) => n.textContent)).toBe('定时任务：\n  工作日 08:00 开\n  工作日 18:00 关')
+    expect(await text.evaluate((n) => getComputedStyle(n).whiteSpace)).toBe('pre-wrap')
+    // 三行文字占三行（没有被并成一行）
+    const h = (i: number) => page.locator('.logs-table tbody tr').nth(i).locator('.logs-text').first().evaluate((n) => n.getBoundingClientRect().height)
+    expect(await h(6)).toBeGreaterThan((await h(7)) * 2.5)
+  })
+
   test('超过 8 条操作先折叠，按钮写明还有几条、含几条失败；点开后全部显示', async ({ page }) => {
     const row = page.locator('.logs-table tbody tr').nth(4)
     await expect(row.locator('.logs-items .inline-flex')).toHaveCount(8)

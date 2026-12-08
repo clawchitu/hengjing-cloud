@@ -451,3 +451,5 @@ tr.cur-row .bico { background: #cffafe; color: var(--primary); }
 .logs-table th .logs-items > span { line-height: inherit; }
 .logs-items .reason { display: block; padding-left: 14px; font-size: 12px; line-height: 18px; color: var(--red-2); }
 .logs-more { grid-column: 1 / -1; }
+/* 操作内容原样显示：保留后端给的空格和换行，过长照常换行 */
+.logs-text { white-space: pre-wrap; }

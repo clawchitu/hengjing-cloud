@@ -17,6 +17,7 @@ const HEAD: Omit<RawOperateLog, 'id' | 'operate_time'>[] = [
     ok('次卧开关：开'), ok('次卧温度：26'), ok('书房开关：开'), fail('书房温度：26', '控制屏未应答'), ok('新风机开关：开'),
   ] },
   { project_id: 'PRJ-10246', log_type: 3, content: [] },
+  { project_id: 'PRJ-10247', log_type: 1000, user_name: '李工', content: [ok('定时任务：\n  工作日 08:00 开\n  工作日 18:00 关')] },
 ]
 const TAIL_TEXT = ['系统开关：开', '系统开关：关', '运行模式：制冷', '运行模式：除湿', '新风机开关：开', '客厅温度：24']
 const TAIL_PROJECT = ['PRJ-10241', 'PRJ-10242', 'PRJ-10243', 'PRJ-10245', 'PRJ-10246', 'PRJ-10247', 'PRJ-10248']
