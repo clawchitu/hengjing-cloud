@@ -266,6 +266,7 @@ describe('可改项', () => {
 
   it('202 说开着、210 开关读到关：面板只看运行设置（210）的开关，照旧只能先开机', async () => {
     r210 = S210({ switch: 0 })
+    units = [UNIT({ switch: 1 })]
     const be = backend()
     await open()
     expect(panel().textContent).toContain(TEXT_DEVICE_OFF)
