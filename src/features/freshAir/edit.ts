@@ -1,5 +1,5 @@
 // 新风运行设置（S10c）的编辑规则与 204 组装（纯函数，不发请求）。依据 docs/plan-s10-s7.md「S10c」与 2.3、后端 11/25 答复：
-// - 所有「不变」字段一律传 -1（答复第 4 条，204 也是）：组装只走 src/api/ctrl.ts 的 buildRunningCtrlSet（先铺 -1 底板，
+// - 所有「不变」字段一律传 -1（答复第 4 条，204 也是；12/8 补充：控制了露点或湿度时控制类型必传，见 build204）：组装只走 src/api/ctrl.ts 的 buildRunningCtrlSet（先铺 -1 底板，
 //   只用用户明确改了的字段覆盖并登记；写入口的 assertNoImplicitZero 兜底），build204 是本功能唯一的组装点；
 // - 0 是有效值：control_type 0 = 湿度控制、wind_speed 0 = 低、switch 0 = 关，用户明确选了就原样下发；-100 无效；
 // - 210 读到 -1 = 该项不能设置，只禁用那一项（答复第 5 条，model.ts 的 fieldBlock）；control_type 为 -1 时只禁用控制类型和
@@ -15,7 +15,7 @@
 import { buildRunningCtrlSet, type WriteQuery } from '@/api/ctrl'
 import { blocked204, FIELDS_204, LABEL_204, type Field204 } from '@/api/writeLockVerify'
 import { canStep, stepTemp } from '@/features/thermostat/edit'
-import { CONTROL_TYPES, fieldBlock, LIMITS, SWITCHES_210, WIND_SPEEDS_210, type Raw210, type SettingsView } from './model'
+import { CONTROL_TYPES, fieldBlock, rangeText, SWITCHES_210, WIND_SPEEDS_210, type Raw210, type SetRange, type Setpoint, type SettingsView } from './model'
 
 export type Values204 = Partial<Record<Field204, number>>
 
@@ -26,7 +26,7 @@ export interface FaDraft {
   base: Record<Field204, number | null>
 }
 
-/** 面板上下文：writable 为 null 表示可以下发，否则是只读的原因（开关关着、没有权限） */
+/** 面板上下文：writable 为 null 表示可以下发，否则是只读的原因（功能开关 freshAirWrite 关着、没有权限） */
 export interface FaCtx { online: boolean; fresh: boolean; connected: boolean; writable: string | null }
 
 export const TEXT_WRITE_OFF = '运行设置下发暂未开放，当前仅显示设备读到的设置'
@@ -56,6 +56,10 @@ export function panelBlock(ctx: FaCtx): string | null {
   return null
 }
 
+/** 设备按「关」处理（只能改开关）：210 的开关读数或草稿是关。开关读数不可设置 / 无效时不按关处理 */
+export const deviceOff = (s: SettingsView, d: FaDraft | null | undefined): boolean =>
+  s.fields.switch.state === 'settable' && shownOf(s, d, 'switch') === 0
+
 /** 某一项的当前显示值：草稿优先，其次读数 */
 export const shownOf = (s: SettingsView, d: FaDraft | null | undefined, f: Field204): number | null =>
   d && d.deviceId === s.deviceId && d.values[f] !== undefined ? d.values[f]! : s.fields[f].value
@@ -66,7 +70,7 @@ export function editBlock(s: SettingsView, d: FaDraft | null | undefined, f: Fie
   if (p) return p
   const r = fieldBlock(s, f)
   if (r) return r
-  if (f !== 'switch' && s.fields.switch.state === 'settable' && shownOf(s, d, 'switch') === 0) return TEXT_DEVICE_OFF
+  if (f !== 'switch' && deviceOff(s, d)) return TEXT_DEVICE_OFF
   if (f === 'controlType' && !s.canChange) return TEXT_CT_LOCKED
   if (f === 'dewPoint' && shownOf(s, d, 'controlType') !== 1) return TEXT_DEW_INACTIVE
   if (f === 'humiditySet' && shownOf(s, d, 'controlType') !== 0) return TEXT_HUM_INACTIVE
@@ -92,11 +96,16 @@ export function editDraft(s: SettingsView, d: FaDraft | null | undefined, f: Fie
   return cur
 }
 
-/** 设定值步进（露点 0.5、湿度 1，收进范围并对齐步长；与温控 stepTemp 同一算法） */
-export function stepSetpoint(f: 'dewPoint' | 'humiditySet', from: number, dir: 1 | -1): number {
-  return stepTemp(from, dir, LIMITS[f])
+/**
+ * 设定值步进（露点 0.5、湿度 1，收进这台设备的可设范围并对齐步长；与温控 stepTemp 同一算法）。
+ * 范围取 s.limits（控制屏给的 min / max，没给用默认 13–18 / 40–60）
+ */
+export function stepSetpoint(s: Pick<SettingsView, 'limits'>, f: Setpoint, from: number, dir: 1 | -1): number {
+  return stepTemp(from, dir, s.limits[f])
 }
-export const canStepSetpoint = (f: 'dewPoint' | 'humiditySet', v: number, dir: 1 | -1) => canStep(v, dir, LIMITS[f])
+/** 这个方向还能不能步进。范围里没有可设的值（min > max）时两边都不能 */
+export const canStepSetpoint = (s: Pick<SettingsView, 'limits'>, f: Setpoint, v: number, dir: 1 | -1) =>
+  s.limits[f].min <= s.limits[f].max && canStep(v, dir, s.limits[f])
 
 /** 草稿相对读数的实际改动：[字段, 原值, 新值]（与读数相同的项不算），按 FIELDS_204 的顺序 */
 export type Change204 = [Field204, number | null, number]
@@ -142,17 +151,18 @@ export function reconcileDraft(d: FaDraft | null, s: SettingsView | null | undef
   return { draft: next, conflict }
 }
 
-const inRange = (f: 'dewPoint' | 'humiditySet', v: number) => {
-  const r = LIMITS[f]
+const inRange = (r: SetRange, v: number) => {
   const k = (v - r.min) / r.step
   return v >= r.min - 1e-9 && v <= r.max + 1e-9 && Math.abs(k - Math.round(k)) < 1e-6
 }
 
+/** changed 只列用户改了的字段；Query 里可能多带一个没改的控制类型（见 build204） */
 export type BuildResult = { ok: true; query: WriteQuery<204>; changed: Field204[] } | { ok: false; reason: string }
 
 /**
  * 草稿 + 读数 → 204 Query（唯一的组装点）。s / raw 必须是同一次 210 读取（确认后预检用新读的那一份）。
  * 只放用户改了的字段，其余 -1（buildRunningCtrlSet 的底板）；id、name 取这份读数。
+ * 例外：改了露点或湿度而没改控制类型时，控制类型带当前读数（不是 -1）。
  * 面板只读、没有改动、有冲突、改动项不能改、设定值不在范围或不在步长上、blocked204 兜底不过（读数为空、id 不符、改了不能设置的项）时不给 Query
  */
 export function build204(s: SettingsView, raw: Raw210 | null | undefined, d: FaDraft | null | undefined, ctx: FaCtx): BuildResult {
@@ -166,12 +176,20 @@ export function build204(s: SettingsView, raw: Raw210 | null | undefined, d: FaD
   for (const [f, , v] of changes) {
     const why = editBlock(s, d, f, ctx)
     if (why) return { ok: false, reason: `${LABEL_204[f]}：${why}` }
-    if ((f === 'dewPoint' || f === 'humiditySet') && !inRange(f, v)) return { ok: false, reason: `${LABEL_204[f]}不在可设置范围内` }
+    if ((f === 'dewPoint' || f === 'humiditySet') && !inRange(s.limits[f], v)) return { ok: false, reason: `${LABEL_204[f]}不在可设范围内（${rangeText(f, s.limits[f])}）` }
   }
   const changed = changes.map(([f]) => f)
-  const bad = blocked204(raw, s.deviceId, changed)
-  if (bad) return { ok: false, reason: bad }
   const given: Values204 = Object.fromEntries(changes.map(([f, , v]) => [f, v]))
+  // 控制了露点或湿度，控制类型必须一起传（后端 12/8 两次确认，204 和 203 同一条规则）：用户没改控制类型时带上当前读到的那个值。
+  // 走到这里控制类型一定是 0 或 1：editBlock 只在当前控制类型对应时才放行露点 / 湿度
+  if ((given.dewPoint !== undefined || given.humiditySet !== undefined) && given.controlType === undefined) {
+    const ct = s.fields.controlType
+    if (ct.state !== 'settable' || (ct.value !== 0 && ct.value !== 1)) return { ok: false, reason: `${LABEL_204.controlType}读数无效，不能下发露点、湿度设定` }
+    given.controlType = ct.value
+  }
+  const sent = FIELDS_204.filter((f) => given[f] !== undefined)
+  const bad = blocked204(raw, s.deviceId, sent)
+  if (bad) return { ok: false, reason: bad }
   return { ok: true, query: buildRunningCtrlSet(s.deviceId, s.name, given), changed }
 }
 
@@ -181,6 +199,7 @@ export const sameQuery = (a: WriteQuery<204>, b: WriteQuery<204>) => JSON.string
 /** 两份运行设置读数相同（含每一项的状态、can_change、名称）：确认后新读的读数与确认时比对，不同就不发 */
 export function sameSettings(a: SettingsView, b: SettingsView): boolean {
   if (a.deviceId !== b.deviceId || a.name !== b.name || a.canChange !== b.canChange) return false
+  for (const f of ['dewPoint', 'humiditySet'] as const) if (a.limits[f].min !== b.limits[f].min || a.limits[f].max !== b.limits[f].max) return false
   return FIELDS_204.every((f) => a.fields[f].state === b.fields[f].state && sameVal(f, a.fields[f].value, b.fields[f].value))
 }
 

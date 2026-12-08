@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BLOCK_204_CONTROL_TYPE, BLOCK_204_NO_READING, BLOCK_204_NOT_SETTABLE, blocked204 as blocked, matchRunningCtrl as match, settable204 as settable, VERIFIABLE_FIELDS } from '../writeLockVerify'
-import { checkSentRecord } from '../writeLock'
+import { checkSentRecord, parseStored } from '../writeLock'
 import { flat210 } from './setDataFixtures'
 
 const ID = 1514027092
@@ -139,19 +139,46 @@ describe('blocked204（按后端 11/25 答复：不再整次拦截，只拦改�
 
 describe('checkSentRecord(204)', () => {
   it('露点、湿度设定值：65536、-100、超出合法范围一律拒绝；-1（不变）照常放行', () => {
-    for (const bad of [65536, -100, 7.5, 16.5, 0]) expect(checkSentRecord(rec({ dewPoint: bad }))).toMatch(/不在合法范围内|不合规/)
-    for (const bad of [65536, -100, 34, 71, 0]) expect(checkSentRecord(rec({ humiditySet: bad }))).toMatch(/不在合法范围内|不合规/)
-    expect(checkSentRecord(rec({ dewPoint: 8, humiditySet: -1 }))).toBeNull()
-    expect(checkSentRecord(rec({ dewPoint: 16 }))).toBeNull()
-    expect(checkSentRecord(rec({ humiditySet: 35 }))).toBeNull()
-    expect(checkSentRecord(rec({ humiditySet: 70, dewPoint: -1, windSpeed: 1 }))).toBeNull()
+    for (const bad of [65536, -100, 12.5, 18.5, 19, 0]) expect(checkSentRecord(rec({ dewPoint: bad })), String(bad)).toBe('设定值不在合法范围内，未下发')
+    for (const bad of [65536, -100, 39, 61, 0]) expect(checkSentRecord(rec({ humiditySet: bad })), String(bad)).toBe('设定值不在合法范围内，未下发')
+    expect(checkSentRecord(rec({ dewPoint: 13, humiditySet: -1 }))).toBeNull()
+    expect(checkSentRecord(rec({ dewPoint: 17 }))).toBeNull()
+    expect(checkSentRecord(rec({ dewPoint: 18 }))).toBeNull()
+    expect(checkSentRecord(rec({ humiditySet: 40 }))).toBeNull()
+    expect(checkSentRecord(rec({ humiditySet: 60, dewPoint: -1, windSpeed: 1 }))).toBeNull()
+  })
+  it('核对数据带了这台设备的可设范围（limits）：按它查，不按默认；只给一项时另一项按默认', () => {
+    const limits = { dewPoint: { min: 14, max: 16 }, humiditySet: { min: 45, max: 70 } }
+    expect(checkSentRecord({ ...rec({ dewPoint: 13.5 }), limits })).toBe('设定值不在合法范围内，未下发')
+    expect(checkSentRecord({ ...rec({ dewPoint: 17 }), limits })).toBe('设定值不在合法范围内，未下发')
+    expect(checkSentRecord({ ...rec({ dewPoint: 14 }), limits })).toBeNull()
+    expect(checkSentRecord({ ...rec({ humiditySet: 42 }), limits })).toBe('设定值不在合法范围内，未下发')
+    expect(checkSentRecord({ ...rec({ humiditySet: 70 }), limits })).toBeNull()
+    expect(checkSentRecord({ ...rec({ humiditySet: 62 }), limits: { dewPoint: limits.dewPoint } })).toBe('设定值不在合法范围内，未下发')
+    // 范围里的无效读数仍然发不出去
+    for (const bad of [65536, -100]) expect(checkSentRecord({ ...rec({ humiditySet: bad }), limits })).toBe('设定值不在合法范围内，未下发')
+  })
+  it.each([
+    ['多余的键', { windSpeed: { min: 0, max: 2 } }], ['min ≥ max', { dewPoint: { min: 18, max: 13 } }], ['负数', { dewPoint: { min: -1, max: 18 } }],
+    ['大于 100', { humiditySet: { min: 40, max: 65536 } }], ['NaN', { dewPoint: { min: Number.NaN, max: 18 } }], ['多余的属性', { dewPoint: { min: 13, max: 18, step: 0.5 } }],
+    ['不是对象', [13, 18]], ['缺 max', { dewPoint: { min: 13 } }],
+  ])('limits 结构不对（%s）：不发', (_n, limits) => {
+    expect(checkSentRecord({ ...rec({ dewPoint: 14 }), limits: limits as never })).toBe('核对数据不合规，未下发')
+  })
+  it('limits 随核对数据落盘，刷新后原样恢复；落盘里的 limits 结构不对整条作废', () => {
+    const base = { v: 1, op: 'x', keys: ['screen:S'], projectId: 'p', userId: 'u', sentAt: Date.now() - 1000, ...rec({ dewPoint: 14 }) }
+    const limits = { dewPoint: { min: 13, max: 18 }, humiditySet: { min: 45, max: 60 } }
+    expect(parseStored(JSON.stringify({ ...base, limits }))?.limits).toEqual(limits)
+    expect(parseStored(JSON.stringify(base))?.limits).toBeUndefined()
+    expect(parseStored(JSON.stringify({ ...base, limits: { dewPoint: { min: 18, max: 13 } } }))).toBeNull()
+    expect(parseStored(JSON.stringify({ ...base, limits: { other: { min: 1, max: 2 } } }))).toBeNull()
   })
   it('deviceId 为 null、0、负数、小数 → 拒绝', () => {
     for (const deviceId of [null, 0, -5, 1.5]) expect(checkSentRecord({ ...rec({ windSpeed: 1 }), deviceId })).toMatch(/没有读到新风设备 id.*未下发/)
   })
   it('正常记录通过；没有改动、枚举越界、设定值非有限数 → 拒绝', () => {
     expect(checkSentRecord(rec({ windSpeed: 1 }))).toBeNull()
-    expect(checkSentRecord(rec({ dewPoint: 12.5, controlType: 1 }))).toBeNull()
+    expect(checkSentRecord(rec({ dewPoint: 14.5, controlType: 1 }))).toBeNull()
     expect(checkSentRecord(rec({}))).toMatch(/没有要下发的改动/)
     expect(checkSentRecord(rec({ windSpeed: 3 }))).toMatch(/不合规/)
     expect(checkSentRecord(rec({ controlType: 2 }))).toMatch(/不合规/)

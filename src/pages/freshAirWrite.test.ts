@@ -69,7 +69,7 @@ const body204 = (c: Call) => decodeReply(pb.RunningCtrlSetQuerySchema, (c.body a
 const ok204: Handler = (c) => {
   if (apply204) {
     const q = body204(c)
-    for (const k of ['controlType', 'dewPoint', 'humiditySet', 'windSpeed', 'switch']) if (q[k] !== -1) r210 = { ...r210, [k]: q[k] }
+    for (const k of ['controlType', 'dewPoint', 'humiditySet', 'windSpeed', 'switch']) if (q[k] !== -1) r210 = { ...r210, [k]: typeof r210[k] === 'object' ? { ...(r210[k] as object), value: q[k] } : q[k] }
   }
   return json({ body: encodeMessage(pb.RunningCtrlSetReplySchema, { success: true }) })
 }
@@ -199,7 +199,7 @@ describe('204 组装（经真实写入口，解码实际请求体）', () => {
     })
   }
 
-  it('湿度设定 55 → 56：只有 humidity_set，控制类型等 -1；露点不生效（湿度控制）时步进禁用', async () => {
+  it('湿度设定 55 → 56：humidity_set 和控制类型（必传，湿度控制 = 0），其余 -1；露点不生效（湿度控制）时步进禁用', async () => {
     const be = backend()
     await open()
     expect(stepBtn('露点设定升高').disabled).toBe(true)
@@ -207,7 +207,9 @@ describe('204 组装（经真实写入口，解码实际请求体）', () => {
     fireEvent.click(sendBtn())
     await confirmOk()
     await waitFor(() => expect(writes(be)).toHaveLength(1))
-    expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: -1, dewPoint: -1, humiditySet: 56, windSpeed: -1, switch: -1 })
+    expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: -1, humiditySet: 56, windSpeed: -1, switch: -1 })
+    // 提示只说用户改的那一项（控制类型是按规则带上的，没有改）
+    await waitFor(() => expect(toasts()).toBe('TXFS500 已生效：湿度设定 56 %RH'))
   })
 
   it('没有改动时下发按钮禁用', async () => {
@@ -251,6 +253,7 @@ describe('可改项', () => {
 
   it('设备关着：只能改开关（其余禁用，提示先开启）；can_change = false：控制类型不可切换', async () => {
     r210 = S210({ switch: 0, canChange: false })
+    units = [UNIT({ switch: 0 })]
     backend()
     await open()
     expect(panel().textContent).toContain(TEXT_DEVICE_OFF)
@@ -259,6 +262,70 @@ describe('可改项', () => {
     fireEvent.click(opt('开关', '开'))
     expect(opt('风速', '高').disabled).toBe(false)
     expect(opt('控制类型', '露点控制').disabled).toBe(true)
+  })
+
+  it('202 说开着、210 开关读到关：面板只看运行设置（210）的开关，照旧只能先开机', async () => {
+    r210 = S210({ switch: 0 })
+    units = [UNIT({ switch: 1 })]
+    const be = backend()
+    await open()
+    expect(panel().textContent).toContain(TEXT_DEVICE_OFF)
+    expect(opt('风速', '高').disabled).toBe(true)
+    expect(stepBtn('湿度设定升高').disabled).toBe(true)
+    expect(sendBtn().disabled).toBe(true)
+    expect(opt('开关', '开').disabled).toBe(false)
+    expect(writes(be)).toHaveLength(0)
+  })
+})
+
+describe('露点、湿度的可设范围（12/8：用控制屏给的 min / max，没给按默认 13–18 / 40–60）', () => {
+  it('控制屏没给范围：按默认范围并写明；湿度到 60 不能再升，到 40 不能再降', async () => {
+    r210 = S210({ humiditySet: 60 })
+    backend()
+    await open()
+    expect(panel().textContent).toContain('可设范围 13.0–18.0 °C（控制屏未给出，按默认范围）')
+    expect(panel().textContent).toContain('可设范围 40–60 %RH（控制屏未给出，按默认范围）')
+    expect(stepBtn('湿度设定升高').disabled).toBe(true)
+    expect(stepBtn('湿度设定降低').disabled).toBe(false)
+  })
+
+  it('控制屏给了范围（湿度 45–60、露点 13–18）：提示和步进都按它；45 不能再降；下发带控制类型', async () => {
+    r210 = { ...S210(), dewPoint: { value: 13, min: 13, max: 18 }, humiditySet: { value: 46, min: 45, max: 60 } }
+    const be = backend()
+    await open()
+    expect(panel().textContent).toContain('可设范围 45–60 %RH')
+    expect(panel().textContent).toContain('可设范围 13.0–18.0 °C')
+    expect(panel().textContent).not.toContain('按默认范围')
+    fireEvent.click(stepBtn('湿度设定降低'))
+    expect(panel().textContent).toContain('待下发：湿度设定 46 %RH → 45 %RH')
+    expect(stepBtn('湿度设定降低').disabled).toBe(true)
+    fireEvent.click(sendBtn())
+    await confirmOk()
+    await waitFor(() => expect(writes(be)).toHaveLength(1))
+    expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: -1, humiditySet: 45, windSpeed: -1, switch: -1 })
+  })
+
+  it('控制屏给的范围比默认宽（湿度 45–70）：界面放行的 62 写锁也放行（范围随核对数据交给写锁），204 发得出去', async () => {
+    r210 = { ...S210(), dewPoint: { value: 13, min: 13, max: 18 }, humiditySet: { value: 61, min: 45, max: 70 } }
+    const be = backend()
+    await open()
+    fireEvent.click(stepBtn('湿度设定升高'))
+    fireEvent.click(sendBtn())
+    await confirmOk()
+    await waitFor(() => expect(writes(be)).toHaveLength(1))
+    expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: -1, humiditySet: 62, windSpeed: -1, switch: -1 })
+  })
+
+  it('露点控制：改露点时 204 带 control_type = 1；到 18 不能再升', async () => {
+    r210 = S210({ controlType: 1, dewPoint: 17.5 })
+    const be = backend()
+    await open()
+    fireEvent.click(stepBtn('露点设定升高'))
+    expect(stepBtn('露点设定升高').disabled).toBe(true)
+    fireEvent.click(sendBtn())
+    await confirmOk()
+    await waitFor(() => expect(writes(be)).toHaveLength(1))
+    expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: 1, dewPoint: 18, humiditySet: -1, windSpeed: -1, switch: -1 })
   })
 })
 

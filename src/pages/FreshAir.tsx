@@ -27,13 +27,12 @@ import { describeFields, LABEL_204, verdictOf, type Field204 } from '../api/writ
 import { showToast, useConfirm } from '../app/feedback'
 import { useCurrentProject, type Project } from '../data/org'
 import { timeLabel } from '../data/sensors'
-import { RANGE_HINT } from '../data/constants'
 import { clearResult as clearResultOf, isLocked, noteCurrentProject, useWrites, type Running, type WriteResult } from '../features/thermostat/writes'
 import {
-  build204, canStepSetpoint, CONTROL_TYPES, describeChanges, describeDraft, describeResult, draftChanges, editBlock, editDraft, faTarget, FIELD_STATE, hoursText,
+  build204, canStepSetpoint, CONTROL_TYPES, deviceOff, rangeText, describeChanges, describeDraft, describeResult, draftChanges, editBlock, editDraft, faTarget, FIELD_STATE, hoursText,
   fieldBlock, hasSettings, isGood, panelBlock, reconcileDraft, resultText, runFreshAirSet, shownOf, stepSetpoint, SWITCHES_210,
   TEXT_CT_LOCKED, TEXT_DEVICE_OFF, useFreshPair, writableReason, useRefetchFreshAir, useSettings, useUnits, valueText, VERDICT_TEXT, WIND_SPEEDS_210,
-  type FaCtx, type FaDraft, type FreshPair, type SettingsState, type SettingsView, type UnitView,
+  type FaCtx, type FaDraft, type FreshPair, type Setpoint, type SettingsState, type SettingsView, type UnitView,
 } from '../features/freshAir'
 
 /** 210 回「该软件类型不支持此控制」时面板的说明 */
@@ -138,6 +137,9 @@ function LiveCard({ u, name, wide }: { u: UnitView; name: string; wide: boolean 
   )
 }
 
+/** 露点、湿度设定下面的小字：这台设备的可设范围；控制屏没给时写明用的是默认范围 */
+const rangeHint = (s: SettingsView, f: Setpoint) => `可设范围 ${rangeText(f, s.limits[f])}${s.limits[f].reported ? '' : '（控制屏未给出，按默认范围）'}`
+
 /** 运行设置的一项：值；不能设置时带锁和原因（Tooltip 挂在可聚焦的锁图标上） */
 function SettingRow({ s, f, label, value, active, hint }: { s: SettingsView; f: Field204; label: string; value: string; active?: boolean; hint?: string }) {
   const why = fieldBlock(s, f)
@@ -169,8 +171,8 @@ function SettingsBody({ s }: { s: SettingsView }) {
       <SettingRow s={s} f="switch" label="开关" value={fl.switch.value === null ? PLACEHOLDER : SWITCHES_210[fl.switch.value]} />
       <SettingRow s={s} f="controlType" label="控制类型" value={ctText} />
       {ct !== null && !s.canChange && <div className="ctl-hint"><Icon icon={faLock} />该设备的控制类型不可切换</div>}
-      <SettingRow s={s} f="dewPoint" label="露点设定" value={num(fl.dewPoint.value, 1, ' °C')} active={ct === 1} hint={RANGE_HINT} />
-      <SettingRow s={s} f="humiditySet" label="湿度设定" value={num(fl.humiditySet.value, 0, ' %RH')} active={ct === 0} hint={RANGE_HINT} />
+      <SettingRow s={s} f="dewPoint" label="露点设定" value={num(fl.dewPoint.value, 1, ' °C')} active={ct === 1} hint={rangeHint(s, 'dewPoint')} />
+      <SettingRow s={s} f="humiditySet" label="湿度设定" value={num(fl.humiditySet.value, 0, ' %RH')} active={ct === 0} hint={rangeHint(s, 'humiditySet')} />
       <SettingRow s={s} f="windSpeed" label="风速" value={fl.windSpeed.value === null ? PLACEHOLDER : WIND_SPEEDS_210[fl.windSpeed.value]} />
     </>
   )
@@ -308,12 +310,12 @@ function Options({ label, f, s, draft, ctx, frozen, onEdit, opts, cls }: EditorP
 function Stepper({ f, label, unit, digits, s, draft, ctx, frozen, onEdit }: EditorProps & { f: 'dewPoint' | 'humiditySet'; label: string; unit: string; digits: number }) {
   const block = frozen ? '已下发，待核对' : editBlock(s, draft, f, ctx)
   const v = shownOf(s, draft, f)
-  const dis = (dir: 1 | -1) => !!block || v === null || !canStepSetpoint(f, v, dir)
+  const dis = (dir: 1 | -1) => !!block || v === null || !canStepSetpoint(s, f, v, dir)
   return (
     <div className="stepper">
-      <button type="button" aria-label={`${label}降低`} title={block ?? undefined} disabled={dis(-1)} onClick={() => v !== null && onEdit(f, stepSetpoint(f, v, -1))}>−</button>
+      <button type="button" aria-label={`${label}降低`} title={block ?? undefined} disabled={dis(-1)} onClick={() => v !== null && onEdit(f, stepSetpoint(s, f, v, -1))}>−</button>
       <span className="sv num" aria-label={label}>{v === null ? PLACEHOLDER : v.toFixed(digits)}{v !== null && <small>{unit}</small>}</span>
-      <button type="button" className="plus" aria-label={`${label}升高`} title={block ?? undefined} disabled={dis(1)} onClick={() => v !== null && onEdit(f, stepSetpoint(f, v, 1))}>+</button>
+      <button type="button" className="plus" aria-label={`${label}升高`} title={block ?? undefined} disabled={dis(1)} onClick={() => v !== null && onEdit(f, stepSetpoint(s, f, v, 1))}>+</button>
     </div>
   )
 }
@@ -322,7 +324,7 @@ function Stepper({ f, label, unit, digits, s, draft, ctx, frozen, onEdit }: Edit
 function SettingsEditor(p: EditorProps) {
   const { s, draft } = p
   const ct = shownOf(s, draft, 'controlType')
-  const off = s.fields.switch.state === 'settable' && shownOf(s, draft, 'switch') === 0
+  const off = deviceOff(s, draft)
   return (
     <>
       <FieldBox s={s} draft={draft} f="switch" label="开关">
@@ -333,10 +335,10 @@ function SettingsEditor(p: EditorProps) {
         <Options {...p} label="控制类型" f="controlType" cls="ctl-type" opts={[[1, '露点控制', faTemperatureLow], [0, '湿度控制', faDroplet]]} />
       </FieldBox>
       {ct !== null && !s.canChange && <div className="ctl-hint"><Icon icon={faLock} />{TEXT_CT_LOCKED}</div>}
-      <FieldBox s={s} draft={draft} f="dewPoint" label="露点设定" active={ct === 1} inactive={ct !== 1 && !fieldBlock(s, 'dewPoint')} hint={RANGE_HINT}>
+      <FieldBox s={s} draft={draft} f="dewPoint" label="露点设定" active={ct === 1} inactive={ct !== 1 && !fieldBlock(s, 'dewPoint')} hint={rangeHint(s, 'dewPoint')}>
         <Stepper {...p} f="dewPoint" label="露点设定" unit="°C" digits={1} />
       </FieldBox>
-      <FieldBox s={s} draft={draft} f="humiditySet" label="湿度设定" active={ct === 0} inactive={ct !== 0 && !fieldBlock(s, 'humiditySet')} hint={RANGE_HINT}>
+      <FieldBox s={s} draft={draft} f="humiditySet" label="湿度设定" active={ct === 0} inactive={ct !== 0 && !fieldBlock(s, 'humiditySet')} hint={rangeHint(s, 'humiditySet')}>
         <Stepper {...p} f="humiditySet" label="湿度设定" unit="%RH" digits={0} />
       </FieldBox>
       <FieldBox s={s} draft={draft} f="windSpeed" label="风速">

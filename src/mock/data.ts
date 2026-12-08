@@ -63,10 +63,10 @@ export interface FreshAir {
 }
 
 export const freshAirUnits: FreshAir[] = [
-  { id: 'FA-01', mode: 2, name: '新风机 FA-01', floor: '1F', status: 'run', on: true, supplyTemp: 18.6, supplyHum: 62, supplyDew: 11.2, returnTemp: 25.4, returnHum: 52, freshTemp: 31.2, freshHum: 68, filter: 72, filterHours: 1260, filterDays: 58, control: 'dew', dewSet: 12.0, humSet: 50, fan: '中', rpm: 1350, airflow: 350, compressor: true, hz: 48 },
-  { id: 'FA-02', mode: 23, name: '新风机 FA-02', floor: '2F', status: 'run', on: true, supplyTemp: 19.1, supplyHum: 58, supplyDew: 10.7, returnTemp: 25.9, returnHum: 54, freshTemp: 31.2, freshHum: 68, filter: 45, filterHours: 2480, filterDays: 36, control: 'hum', dewSet: 12.0, humSet: 55, fan: '低', rpm: 980, airflow: 260, compressor: true, hz: 42 },
-  { id: 'FA-03', mode: 6, name: '新风机 FA-03', floor: '3F', status: 'filter', on: true, supplyTemp: 18.9, supplyHum: 64, supplyDew: 11.9, returnTemp: 26.4, returnHum: 56, freshTemp: 31.2, freshHum: 68, filter: 8, filterHours: 4180, filterDays: 6, control: 'dew', dewSet: 12.5, humSet: 50, fan: '高', rpm: 1720, airflow: 450, compressor: true, hz: 55 },
-  { id: 'DH-01', mode: 1, name: '除湿机 DH-01', floor: 'B1', status: 'off', on: false, supplyTemp: 24.8, supplyHum: 63, supplyDew: 17.3, returnTemp: 24.8, returnHum: 63, freshTemp: 31.2, freshHum: 68, filter: 86, filterHours: 620, filterDays: 72, control: 'hum', dewSet: 12.0, humSet: 50, fan: '低', rpm: 0, airflow: 0, compressor: false, hz: 0 },
+  { id: 'FA-01', mode: 2, name: '新风机 FA-01', floor: '1F', status: 'run', on: true, supplyTemp: 18.6, supplyHum: 62, supplyDew: 11.2, returnTemp: 25.4, returnHum: 52, freshTemp: 31.2, freshHum: 68, filter: 72, filterHours: 1260, filterDays: 58, control: 'dew', dewSet: 14.0, humSet: 50, fan: '中', rpm: 1350, airflow: 350, compressor: true, hz: 48 },
+  { id: 'FA-02', mode: 23, name: '新风机 FA-02', floor: '2F', status: 'run', on: true, supplyTemp: 19.1, supplyHum: 58, supplyDew: 10.7, returnTemp: 25.9, returnHum: 54, freshTemp: 31.2, freshHum: 68, filter: 45, filterHours: 2480, filterDays: 36, control: 'hum', dewSet: 14.0, humSet: 55, fan: '低', rpm: 980, airflow: 260, compressor: true, hz: 42 },
+  { id: 'FA-03', mode: 6, name: '新风机 FA-03', floor: '3F', status: 'filter', on: true, supplyTemp: 18.9, supplyHum: 64, supplyDew: 11.9, returnTemp: 26.4, returnHum: 56, freshTemp: 31.2, freshHum: 68, filter: 8, filterHours: 4180, filterDays: 6, control: 'dew', dewSet: 14.5, humSet: 50, fan: '高', rpm: 1720, airflow: 450, compressor: true, hz: 55 },
+  { id: 'DH-01', mode: 1, name: '除湿机 DH-01', floor: 'B1', status: 'off', on: false, supplyTemp: 24.8, supplyHum: 63, supplyDew: 17.3, returnTemp: 24.8, returnHum: 63, freshTemp: 31.2, freshHum: 68, filter: 86, filterHours: 620, filterDays: 72, control: 'hum', dewSet: 14.0, humSet: 50, fan: '低', rpm: 0, airflow: 0, compressor: false, hz: 0 },
 ]
 
 // ---------------------------------------------------------------- 连接状态

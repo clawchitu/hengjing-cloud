@@ -4,18 +4,21 @@ import { decodeReply, encodeMessage, explicitFieldsOf } from '@/api/ctrl'
 import * as pb from '@/api/gen/ctrl200_pb.js'
 import { BLOCK_204_CONTROL_TYPE, BLOCK_204_NO_READING, BLOCK_204_NOT_SETTABLE } from '@/api/writeLockVerify'
 import {
-  build204, describeChanges, draftChanges, editBlock, editDraft, newDraft, panelBlock, reconcileDraft, sameRaw210, sameSettings, stepSetpoint,
+  build204, canStepSetpoint, describeChanges, deviceOff, draftChanges, editBlock, editDraft, newDraft, panelBlock, reconcileDraft, sameRaw210, sameSettings, stepSetpoint,
   TEXT_CONFLICT, TEXT_CT_LOCKED, TEXT_DEVICE_OFF, TEXT_DEW_INACTIVE, TEXT_DISCONNECTED, TEXT_HUM_INACTIVE, TEXT_NO_CHANGES, TEXT_OFFLINE, TEXT_STALE, TEXT_WRITE_OFF,
   type FaCtx,
 } from '../edit'
 import { toSettingsView, type Raw210 } from '../model'
 import { ID_260911001, R210_260911001 } from './fixtures'
 import { flat210 } from '@/api/__tests__/setDataFixtures'
+import { LIVE_210_260911001 } from '@/api/__tests__/live1208'
 
 const ID = 1514027092
 const CTX: FaCtx = { online: true, fresh: true, connected: true, writable: null }
 const raw = (o: object = {}): Raw210 => flat210({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: 13, humiditySet: 55, windSpeed: 2, switch: 1, canChange: true, ...o })
 const view = (o: object = {}) => toSettingsView(raw(o), ID)
+/** 12/8 实测 260911001 的 210：露点控制，露点 13（13–18），湿度 55（45–60），can_change；回包里没有 wind_speed、switch */
+const LIVE = decodeReply(pb.RunningCtrlGetReplySchema, LIVE_210_260911001.trim()) as Raw210
 /** 所有字段 -1，只有 over 里的字段是真实值 */
 const minus1 = (over: object) => ({ id: ID, name: 'TXFS500', controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: -1, switch: -1, ...over })
 
@@ -60,6 +63,15 @@ describe('panelBlock / editBlock', () => {
     const on = editDraft(s, null, 'switch', 1, CTX)
     expect(editBlock(s, on, 'windSpeed', CTX)).toBeNull()
     expect(editBlock(view({ switch: -1 }), null, 'windSpeed', CTX)).toBeNull()
+  })
+
+  it('12/8 实测 260911001（210 没带 switch = 关）：露点不能改、不组装 204；先开机可以', () => {
+    const s = toSettingsView(LIVE, ID_260911001)
+    expect(deviceOff(s, null)).toBe(true)
+    expect(editBlock(s, null, 'dewPoint', CTX)).toBe(TEXT_DEVICE_OFF)
+    expect(build204(s, LIVE, { ...newDraft(s), values: { dewPoint: 13.5 } }, CTX)).toMatchObject({ ok: false })
+    const r = build204(s, LIVE, editDraft(s, null, 'switch', 1, CTX), CTX)
+    expect(r.ok && r.query).toEqual({ id: ID_260911001, name: 'TXFS500', controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: -1, switch: 1 })
   })
 })
 
@@ -108,12 +120,31 @@ describe('editDraft / draftChanges / reconcileDraft', () => {
     expect(build204(s, raw(), d, CTX).ok).toBe(true)
   })
 
-  it('设定值步进：露点 0.5、湿度 1，范围内；不在格点上先对齐', () => {
-    expect(stepSetpoint('dewPoint', 13, 1)).toBe(13.5)
-    expect(stepSetpoint('dewPoint', 13.2, -1)).toBe(13)
-    expect(stepSetpoint('dewPoint', 16, 1)).toBe(16)
-    expect(stepSetpoint('humiditySet', 55, 1)).toBe(56)
-    expect(stepSetpoint('humiditySet', 35, -1)).toBe(35)
+  it('设定值步进：露点 0.5、湿度 1；控制屏没给范围时按默认（露点 13–18、湿度 40–60）；不在格点上先对齐', () => {
+    const s = view()
+    expect(s.limits).toEqual({ dewPoint: { min: 13, max: 18, step: 0.5, reported: false }, humiditySet: { min: 40, max: 60, step: 1, reported: false } })
+    expect(stepSetpoint(s, 'dewPoint', 13, 1)).toBe(13.5)
+    expect(stepSetpoint(s, 'dewPoint', 13.2, -1)).toBe(13)
+    expect(stepSetpoint(s, 'dewPoint', 18, 1)).toBe(18)
+    expect(stepSetpoint(s, 'dewPoint', 13, -1)).toBe(13)
+    expect(stepSetpoint(s, 'humiditySet', 55, 1)).toBe(56)
+    expect(stepSetpoint(s, 'humiditySet', 40, -1)).toBe(40)
+    expect(stepSetpoint(s, 'humiditySet', 60, 1)).toBe(60)
+    expect(canStepSetpoint(s, 'dewPoint', 18, 1)).toBe(false)
+    expect(canStepSetpoint(s, 'dewPoint', 18, -1)).toBe(true)
+    expect(canStepSetpoint(s, 'humiditySet', 40, -1)).toBe(false)
+  })
+
+  it('设定值步进用控制屏给的范围（12/8 实测 260911001：露点 13–18、湿度 45–60）；读数在范围外时一步回到范围内', () => {
+    const s = toSettingsView(LIVE, ID_260911001)
+    expect(s.limits).toEqual({ dewPoint: { min: 13, max: 18, step: 0.5, reported: true }, humiditySet: { min: 45, max: 60, step: 1, reported: true } })
+    expect(stepSetpoint(s, 'humiditySet', 45, -1)).toBe(45)
+    expect(canStepSetpoint(s, 'humiditySet', 45, -1)).toBe(false)
+    expect(stepSetpoint(s, 'humiditySet', 60, 1)).toBe(60)
+    const narrow = toSettingsView({ ...raw(), dewPoint: { value: 12, min: 14, max: 16 } } as Raw210, ID)
+    expect(stepSetpoint(narrow, 'dewPoint', 12, 1)).toBe(14)
+    expect(stepSetpoint(narrow, 'dewPoint', 12, -1)).toBe(14)
+    expect(stepSetpoint(narrow, 'dewPoint', 17, 1)).toBe(16)
   })
 })
 
@@ -158,11 +189,48 @@ describe('build204（唯一的组装点）', () => {
     expect(build204(s, raw({ id: 7 }), d, CTX)).toEqual({ ok: false, reason: BLOCK_204_NO_READING })
   })
 
-  it('设定值不在范围 / 步长上不给 Query', () => {
+  it('设定值不在范围 / 步长上不给 Query；范围按这台设备的（控制屏给的优先，没给按默认）', () => {
     const s = view()
     const d = { ...newDraft(s), values: { humiditySet: 80 } }
-    expect(build204(s, raw(), d, CTX)).toMatchObject({ ok: false })
+    expect(build204(s, raw(), d, CTX)).toEqual({ ok: false, reason: '湿度设定不在可设范围内（40–60 %RH）' })
     expect(build204(s, raw(), { ...d, values: { humiditySet: 55.5 } }, CTX)).toMatchObject({ ok: false })
+    for (const v of [39, 61]) expect(build204(s, raw(), { ...d, values: { humiditySet: v } }, CTX), String(v)).toMatchObject({ ok: false })
+    for (const v of [40, 60]) expect(build204(s, raw(), { ...d, values: { humiditySet: v } }, CTX), String(v)).toMatchObject({ ok: true })
+    // 控制屏给了 45–60：默认范围里的 42 也不能发
+    const lr = { ...raw(), humiditySet: { value: 55, min: 45, max: 60 } } as Raw210
+    const ls = toSettingsView(lr, ID)
+    expect(build204(ls, lr, { ...newDraft(ls), values: { humiditySet: 42 } }, CTX)).toEqual({ ok: false, reason: '湿度设定不在可设范围内（45–60 %RH）' })
+    expect(build204(ls, lr, { ...newDraft(ls), values: { humiditySet: 45 } }, CTX)).toMatchObject({ ok: true })
+    const dr = raw({ controlType: 1 }), ds = toSettingsView(dr, ID)
+    expect(build204(ds, dr, { ...newDraft(ds), values: { dewPoint: 12.5 } }, CTX)).toEqual({ ok: false, reason: '露点设定不在可设范围内（13.0–18.0 °C）' })
+    expect(build204(ds, dr, { ...newDraft(ds), values: { dewPoint: 18 } }, CTX)).toMatchObject({ ok: true })
+  })
+
+  it('控制了露点或湿度，控制类型必传（12/8 后端口径）：没改控制类型时带当前读数，湿度控制的 0 也明确发出', () => {
+    const s = view()
+    const r = build204(s, raw(), editDraft(s, null, 'humiditySet', 56, CTX), CTX)
+    expect(r).toMatchObject({ ok: true, changed: ['humiditySet'] })
+    expect(r.ok && r.query).toEqual(minus1({ controlType: 0, humiditySet: 56 }))
+    expect(r.ok && [...explicitFieldsOf(r.query)].sort()).toEqual(['controlType', 'humiditySet', 'id', 'name'])
+    expect(r.ok && enc(r.query)).toEqual(minus1({ controlType: 0, humiditySet: 56 }))
+    const dr = raw({ controlType: 1 }), ds = toSettingsView(dr, ID)
+    const r2 = build204(ds, dr, editDraft(ds, null, 'dewPoint', 14, CTX), CTX)
+    expect(r2.ok && r2.query).toEqual(minus1({ controlType: 1, dewPoint: 14 }))
+    // 同一次里切了控制类型再改设定值：控制类型用草稿的，changed 两项都有
+    let d = editDraft(s, null, 'controlType', 1, CTX)
+    d = editDraft(s, d, 'dewPoint', 14, CTX)
+    const r3 = build204(s, raw(), d, CTX)
+    expect(r3).toMatchObject({ ok: true, changed: ['controlType', 'dewPoint'] })
+    expect(r3.ok && r3.query).toEqual(minus1({ controlType: 1, dewPoint: 14 }))
+    // 只改风速、开关：控制类型仍是 -1
+    const r4 = build204(s, raw(), editDraft(s, null, 'windSpeed', 1, CTX), CTX)
+    expect(r4.ok && r4.query).toEqual(minus1({ windSpeed: 1 }))
+  })
+
+  it('控制类型读数无效（枚举外）时不能下发露点、湿度（界面已禁用，这里是兜底）', () => {
+    const br = raw({ controlType: 5 }), bs = toSettingsView(br, ID)
+    const r = build204(bs, br, { ...newDraft(bs), values: { humiditySet: 56 } }, CTX)
+    expect(r.ok).toBe(false)
   })
 
   it('sameRaw210：全部原始字段严格比较（不折叠、不取整，无效值按原值，缺省按 proto3 默认值）', () => {

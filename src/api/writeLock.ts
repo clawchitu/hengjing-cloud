@@ -128,9 +128,12 @@ export interface LockTarget { id: string; controlScreenId?: string; dtuId?: stri
 export type Scalar = string | number | boolean | null
 /**
  * markSent 时要持久化的核对数据：消息号、设备 id、目标字段与值；roomIds 为 206（全部房间开关）确认后预检读到的目标房间 id 集合，
- * 核对时逐个检查这些房间（回包里缺了的按无法核对）。206 必须给（最多 ROOM_IDS_MAX 个），发送前用 checkSentRecord 检查
+ * 核对时逐个检查这些房间（回包里缺了的按无法核对）。206 必须给（最多 ROOM_IDS_MAX 个），发送前用 checkSentRecord 检查。
+ * limits 为 204 确认后预检读到的这台设备的露点、湿度可设范围（210 的 min / max，见 SetpointLimits）；不给按默认范围查
  */
-export interface SentRecord { msg: number; deviceId: number | null; target: { [field: string]: Scalar }; roomIds?: number[] }
+export interface SentRecord { msg: number; deviceId: number | null; target: { [field: string]: Scalar }; roomIds?: number[]; limits?: SetpointLimits }
+/** 204 露点、湿度设定的可设范围（不放进 target：target 只认 204 的 5 个字段） */
+export type SetpointLimits = { dewPoint?: { min: number; max: number }; humiditySet?: { min: number; max: number } }
 /** localStorage 里的一条记录 */
 export interface StoredLock extends SentRecord {
   v: 1
@@ -287,7 +290,7 @@ function ownerOf(e: Entry): LockOwner {
   return cur.user !== null && cur.user === e.account.user ? 'previous-session' : 'other-account'
 }
 const storedOf = (e: Entry): StoredLock | null => (e.record && e.sentAt !== undefined
-  ? { v: 1, op: e.op, keys: e.keys, projectId: e.projectId, userId: e.account.user, sentAt: e.sentAt, msg: e.record.msg, deviceId: e.record.deviceId, target: e.record.target, ...(e.record.roomIds ? { roomIds: e.record.roomIds } : {}) }
+  ? { v: 1, op: e.op, keys: e.keys, projectId: e.projectId, userId: e.account.user, sentAt: e.sentAt, msg: e.record.msg, deviceId: e.record.deviceId, target: e.record.target, ...(e.record.roomIds ? { roomIds: e.record.roomIds } : {}), ...(e.record.limits ? { limits: e.record.limits } : {}) }
   : null)
 /** 只作互斥的锁落盘的记录（键 = MUTEX_PREFIX + 主锁键）：没有核对数据，只有锁键、账号和截止时间 */
 export interface StoredMutex { v: 1; op: string; keys: string[]; projectId: string; userId: string | null; sentAt: number; until: number }
@@ -341,8 +344,14 @@ function validTarget(t: unknown): t is { [k: string]: Scalar } {
   return ks.length > 0 && ks.length <= 16 && ks.every((k) => FIELD_RE.test(k) && !CRED_RE.test(k) && scalar((t as Record<string, unknown>)[k]))
 }
 const validRoomIds = (v: unknown) => v === undefined || (Array.isArray(v) && v.length > 0 && v.length <= ROOM_IDS_MAX && v.every((n) => Number.isSafeInteger(n)))
-const validRecord = (r: SentRecord) => Number.isInteger(r.msg) && r.msg > 0 && r.msg < 100_000 && (r.deviceId === null || Number.isSafeInteger(r.deviceId)) && validTarget(r.target) && validRoomIds(r.roomIds)
-const copyRecord = (r: SentRecord): SentRecord => ({ msg: r.msg, deviceId: r.deviceId, target: { ...r.target }, ...(r.roomIds ? { roomIds: [...r.roomIds] } : {}) })
+const plain = (o: unknown): o is Record<string, unknown> => !!o && typeof o === 'object' && !Array.isArray(o) && Object.getPrototypeOf(o) === Object.prototype
+/** 可设范围的结构：只认 dewPoint、humiditySet 两个键，每个是 { min, max }，有限数、0 ≤ min < max ≤ 100（露点 °C、湿度 % 都落在这里面） */
+const validLimits = (v: unknown): v is SetpointLimits | undefined => v === undefined || (plain(v) && Object.entries(v).every(([k, r]) =>
+  (k === 'dewPoint' || k === 'humiditySet') && plain(r) && Object.keys(r).length === 2 && typeof r.min === 'number' && typeof r.max === 'number'
+  && Number.isFinite(r.min) && Number.isFinite(r.max) && r.min >= 0 && r.min < r.max && r.max <= 100))
+const copyLimits = (l: SetpointLimits): SetpointLimits => Object.fromEntries(Object.entries(l).map(([k, r]) => [k, { min: r.min, max: r.max }]))
+const validRecord = (r: SentRecord) => Number.isInteger(r.msg) && r.msg > 0 && r.msg < 100_000 && (r.deviceId === null || Number.isSafeInteger(r.deviceId)) && validTarget(r.target) && validRoomIds(r.roomIds) && validLimits(r.limits)
+const copyRecord = (r: SentRecord): SentRecord => ({ msg: r.msg, deviceId: r.deviceId, target: { ...r.target }, ...(r.roomIds ? { roomIds: [...r.roomIds] } : {}), ...(r.limits ? { limits: copyLimits(r.limits) } : {}) })
 
 /**
  * 204 的核对目标（只放用户改了的字段，其余 -1）：只认 5 个字段名，每个值都是有限数；至少改一项；枚举字段只能是合法取值。
@@ -352,11 +361,12 @@ const copyRecord = (r: SentRecord): SentRecord => ({ msg: r.msg, deviceId: r.dev
 export const isDeviceId = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 const FIELDS_204 = new Set(['controlType', 'dewPoint', 'humiditySet', 'windSpeed', 'switch'])
 /**
- * 204 设定值的合法范围（docs/plan-s10-s7.md A3：露点 8–16°C、湿度 35–70%，后端给范围前按这个）。
+ * 204 设定值的默认可设范围（需求 12/8：露点 13–18°C、湿度 40–60%）：控制屏的 210 没给 min / max 时界面按它限制（freshAir/model.ts 的
+ * DEFAULT_LIMITS 取自这里），核对数据没带 limits 时这里也按它查。带了 limits 的按 limits（确认后预检读到的这台设备的范围）。
  * 65536（未初始化）、-100（无效数据）以及范围外的值一律拒绝；-1 是「不变」，不在这里检查
  */
-export const SETPOINT_RANGE_204: Readonly<Record<string, { min: number; max: number }>> = Object.freeze({ dewPoint: { min: 8, max: 16 }, humiditySet: { min: 35, max: 70 } })
-function check204Target(t: SentRecord['target']): string | null {
+export const SETPOINT_RANGE_204: Readonly<Record<'dewPoint' | 'humiditySet', Readonly<{ min: number; max: number }>>> = Object.freeze({ dewPoint: Object.freeze({ min: 13, max: 18 }), humiditySet: Object.freeze({ min: 40, max: 60 }) })
+function check204Target(t: SentRecord['target'], limits?: SetpointLimits): string | null {
   const ENUM: Record<string, readonly number[]> = { controlType: [0, 1], windSpeed: [0, 1, 2], switch: [0, 1] }
   const entries = Object.entries(t)
   // 只认 204 的五个字段：拼错的键既不能算改动，也不能绕过取值检查
@@ -367,7 +377,7 @@ function check204Target(t: SentRecord['target']): string | null {
   if (entries.some(([, v]) => typeof v !== 'number' || !Number.isFinite(v))) return '核对数据不合规，未下发'
   for (const [k, v] of changed) {
     if (ENUM[k] && !ENUM[k].includes(v as number)) return '核对数据不合规，未下发'
-    const r = SETPOINT_RANGE_204[k]
+    const r = k === 'dewPoint' || k === 'humiditySet' ? limits?.[k] ?? SETPOINT_RANGE_204[k] : undefined
     if (r && ((v as number) < r.min || (v as number) > r.max)) return '设定值不在合法范围内，未下发'
   }
   return null
@@ -381,7 +391,8 @@ export function checkSentRecord(r: SentRecord): string | null {
   if (r.msg === 204) {
     // 204 按设备下发、按设备回读 210：没有可信的设备 id 就无法核对，也不该发
     if (!isDeviceId(r.deviceId)) return '没有读到新风设备 id，无法核对下发结果，未下发'
-    const bad = check204Target(r.target)
+    if (!validLimits(r.limits)) return '核对数据不合规，未下发'
+    const bad = check204Target(r.target, r.limits)
     if (bad) return bad
   }
   // 统一控制（203）不登记核对数据（结果只看执行记录）；运行模式的枚举检查在 guard.ts（assertNoImplicitZero / assertWriteBodyEnums）
@@ -400,7 +411,7 @@ export function parseStored(raw: string | null, now = Date.now()): StoredLock | 
   try { o = JSON.parse(raw) } catch { return null }
   if (!o || typeof o !== 'object' || Array.isArray(o)) return null
   const r = o as Record<string, unknown>
-  const allowed = new Set(['v', 'op', 'keys', 'projectId', 'userId', 'sentAt', 'msg', 'deviceId', 'target', 'roomIds'])
+  const allowed = new Set(['v', 'op', 'keys', 'projectId', 'userId', 'sentAt', 'msg', 'deviceId', 'target', 'roomIds', 'limits'])
   if (Object.keys(r).some((k) => !allowed.has(k))) return null
   const str = (x: unknown) => typeof x === 'string' && x.length > 0 && x.length <= 200
   if (r.v !== 1 || !str(r.op) || !str(r.projectId) || !(r.userId === null || str(r.userId))) return null
@@ -408,7 +419,7 @@ export function parseStored(raw: string | null, now = Date.now()): StoredLock | 
   if (typeof r.sentAt !== 'number' || !Number.isFinite(r.sentAt)) return null
   if (r.sentAt > now) return null // 到期时间晚于「现在 + 有效期」：时钟异常或被改过
   if (r.sentAt + ttlMs <= now) return null // 已到期
-  const rec = { msg: r.msg, deviceId: r.deviceId, target: r.target, ...(r.roomIds !== undefined ? { roomIds: r.roomIds } : {}) } as SentRecord
+  const rec = { msg: r.msg, deviceId: r.deviceId, target: r.target, ...(r.roomIds !== undefined ? { roomIds: r.roomIds } : {}), ...(r.limits !== undefined ? { limits: r.limits } : {}) } as SentRecord
   if (!validRecord(rec)) return null
   // 统一控制（203）不再登记核对数据（12/8：结果只看执行记录）：旧版本落盘的 203 锁没有核对器了，恢复时直接丢掉
   if (rec.msg === 203) return null
