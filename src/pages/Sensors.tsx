@@ -3,13 +3,13 @@
 // 只读页面，不调用任何写接口。无接口支撑的元素已去掉：楼层、离线传感器的「最后在线」、项目的最后在线时间、
 // 指标统计汇总的「超标时长 / 超标天数」（改动文档第 7 条）。
 import { useEffect, useState, type ReactNode } from 'react'
-import { faBuilding, faLocationDot, faRotate, faTemperatureHalf, faDroplet, faTemperatureLow, faSmog, faLeaf, faDownload, faPlugCircleXmark, faTriangleExclamation, faLock, faCircleInfo, type IconDefinition } from '@fortawesome/free-solid-svg-icons'
+import { faBuilding, faLocationDot, faRotate, faTemperatureHalf, faDroplet, faTemperatureLow, faSmog, faLeaf, faDownload, faPlugCircleXmark, faTriangleExclamation, faLock, type IconDefinition } from '@fortawesome/free-solid-svg-icons'
 import { Chart, Icon, Seg, axis, tooltip } from '../components/legacy'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { fmtStat, round1, statTooltipValue } from '@/lib/round'
 import { useApp } from '../app/store'
 import { defaultText } from '../api/errors'
 import { useCurrentProject, type Project } from '../data/org'
@@ -31,8 +31,6 @@ export const METRICS: MetricDef[] = [
   { key: 'co2', tab: 'CO₂', label: 'CO₂ (ppm)', unit: 'ppm', kpiUnit: 'ppm', icon: faLeaf, color: '#f59e0b', bg: '#fffbeb', digits: 0 },
 ]
 const out = (l: Limits, v: number) => v > l.hi || (l.lo !== undefined && v < l.lo)
-/** 达标率口径（经 Fable 复核，11/24）：落在标准范围内的有效小时数 ÷ 有效小时数，三档都按小时值算 */
-const PCT_HINT = '统计时段内，小时读数落在标准范围内的时间占比；无数据的小时不计入。温度标准范围分冬夏（5–10 月为夏季），季节按统计窗口结束时刻判定。'
 const fmtN = (v: number, d: number) => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
 
 /** shared: fetch stats for one device through the 24h API or the shared daily API */
@@ -60,14 +58,13 @@ function summaryCsv(o: { project: Project | null; sensor: AirSensor | undefined;
     ['传感器', o.sensor ? `${o.sensor.name}（${o.sensor.id}）` : ''],
     ['时间窗口', `${o.range}：${dateTimeLabel(o.start)} 至 ${dateTimeLabel(o.end)}（北京时间）`],
     ['数据时间', `${dateTimeLabel(o.end)}${o.stale ? '（统计刷新失败，为该时刻的数据）' : ''}`],
-    ['达标率口径', PCT_HINT],
     [],
-    ['指标', '平均值', '最大值', '最小值', '标准范围', '达标率', '有效小时数', '应有小时数'],
+    ['指标', '平均值', '最大值', '最小值', '标准范围', '有效小时数', '应有小时数'],
   ]
   for (const { m, lim, r } of o.rows) {
-    // 数值以数值类型输出（负温度不会被公式防护加 '），保留页面上的小数位
-    const f = (v: number | undefined): CsvCell => (v === undefined ? '—' : { num: v, digits: m.digits })
-    lines.push([m.label, f(r?.avg), f(r?.max), f(r?.min), limitsText(lim, m.digits), r ? `${r.pct}%` : '—', r?.n ?? 0, o.expected])
+    // 数值以数值类型输出（负温度不会被公式防护加 '），与页面一样舍到一位小数
+    const f = (v: number | undefined): CsvCell => (v === undefined ? '—' : { num: round1(v), digits: 1 })
+    lines.push([m.label, f(r?.avg), f(r?.max), f(r?.min), limitsText(lim, m.digits), r?.n ?? 0, o.expected])
   }
   return toCsv(lines)
 }
@@ -99,7 +96,7 @@ function chartOption(m: MetricDef, l: Limits, s: ChartSeries) {
     lineStyle: { color, width, ...(dashed ? { type: 'dashed' as const } : {}) }, itemStyle: { color },
   })
   return {
-    tooltip,
+    tooltip: { ...tooltip, valueFormatter: statTooltipValue },
     legend: isDaily ? { data: ['日均值', '日最高', '日最低'], top: 0, right: 0, icon: 'rect', itemWidth: 16, itemHeight: 3, textStyle: { color: '#64748b', fontSize: 11 } } : undefined,
     grid: { left: 44, right: 64, top: 30, bottom: 30 },
     xAxis: { type: 'category' as const, boundaryGap: false, data: xs, axisLabel: { ...axis.label, interval: isDaily ? 'auto' as const : 2 }, axisLine: { show: false }, axisTick: { show: false } },
@@ -173,7 +170,7 @@ export default function Sensors() {
   const statMetrics = ready && cur ? METRICS.filter((m) => cur[m.key] !== null || ready.points.some((p) => p[m.key] !== null)) : []
   const metric = statMetrics.find((m) => m.key === metricRaw) ?? statMetrics[0]
   const series = ready && metric ? chartSeries(ready.points, metric.key, ready.window) : null
-  const rows: StatRow[] = ready ? statMetrics.map((m) => { const lim = limitsOf(m.key, at); return { m, lim, r: summarize(ready.points, m.key, lim) } }) : []
+  const rows: StatRow[] = ready ? statMetrics.map((m) => { const lim = limitsOf(m.key, at); return { m, lim, r: summarize(ready.points, m.key) } }) : []
   const expected = ready ? expectedHours(ready.window) : 0
   const liveAt = view.kind === 'ready' ? view.updatedAt : at
 
@@ -266,18 +263,16 @@ export default function Sensors() {
       <Card pad={false}>
         <CardHeader pad style={{ marginBottom: 0, paddingBottom: 14 }}><div><CardTitle>指标统计汇总</CardTitle><CardDescription>{cur?.name ?? '—'} · {range}</CardDescription></div><Button disabled={!!tableMsg} onClick={onExport}><Icon icon={faDownload} />导出</Button></CardHeader>
         <Table>
-          <TableHeader><TableRow><TableHead>指标</TableHead><TableHead className="text-right">平均值</TableHead><TableHead className="text-right">最大值</TableHead><TableHead className="text-right">最小值</TableHead><TableHead className="text-right">标准范围</TableHead><TableHead style={{ paddingLeft: 40 }}>达标率<Tooltip><TooltipTrigger asChild><span role="img" tabIndex={0} aria-label={`达标率口径：${PCT_HINT}`} className="faint" style={{ marginLeft: 4, cursor: 'help' }}><Icon icon={faCircleInfo} /></span></TooltipTrigger><TooltipContent side="top">{PCT_HINT}</TooltipContent></Tooltip></TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead>指标</TableHead><TableHead className="text-right">平均值</TableHead><TableHead className="text-right">最大值</TableHead><TableHead className="text-right">最小值</TableHead><TableHead className="text-right">标准范围</TableHead></TableRow></TableHeader>
           <TableBody>
-            {tableMsg ? <TableRow><TableCell colSpan={6} className="muted" style={{ textAlign: 'center' }}>{tableMsg}</TableCell></TableRow>
+            {tableMsg ? <TableRow><TableCell colSpan={5} className="muted" style={{ textAlign: 'center' }}>{tableMsg}</TableCell></TableRow>
               : rows.map(({ m, lim, r }) => (
                 <TableRow key={m.key}>
-                  <TableCell>{m.label}</TableCell><TableCell className="num text-right">{r ? fmtN(r.avg, m.digits) : '—'}</TableCell><TableCell className={'num text-right ' + (r && out(lim, r.max) ? 'red' : '')}>{r ? fmtN(r.max, m.digits) : '—'}</TableCell><TableCell className="num text-right">{r ? fmtN(r.min, m.digits) : '—'}</TableCell><TableCell className="num text-right muted">{limitsText(lim, m.digits)}</TableCell>
-                  <TableCell style={{ paddingLeft: 40, width: 240 }}>
-                    {r ? <div className="row" style={{ gap: 10 }}><div className="bar"><i style={{ width: r.pct + '%', background: r.pct < 95 ? '#f59e0b' : undefined }} /></div><span className="num" style={{ width: 36, textAlign: 'right' }}>{r.pct}%</span></div>
-                      : <span className="num muted">—</span>}
-                    {/* 有效小时不到应有小时数一半：照样显示达标率，提示数据不全 */}
+                  <TableCell>{m.label}
+                    {/* 有效小时不到应有小时数一半：统计值照样显示，提示数据不全 */}
                     {(r?.n ?? 0) * 2 < expected && <div className="faint num" style={{ fontSize: 11.5, marginTop: 4 }}>有效 {r?.n ?? 0}/{expected} 小时</div>}
                   </TableCell>
+                  <TableCell className="num text-right">{r ? fmtStat(r.avg) : '—'}</TableCell><TableCell className={'num text-right ' + (r && out(lim, r.max) ? 'red' : '')}>{r ? fmtStat(r.max) : '—'}</TableCell><TableCell className="num text-right">{r ? fmtStat(r.min) : '—'}</TableCell><TableCell className="num text-right muted">{limitsText(lim, m.digits)}</TableCell>
                 </TableRow>
               ))}
           </TableBody>

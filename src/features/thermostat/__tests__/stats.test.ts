@@ -42,6 +42,14 @@ describe('209 → 图表', () => {
     expect(d.rows[1]).toEqual([null, null, null])
     expect(d.rows[6][0]).toBe(21)
   })
+  it('日均：原始读数平均完再舍到一位小数，正好一半进位（float32 读数也一样）', () => {
+    const { startTime } = statsWindow('7日', NOW)
+    const day = (i: number, ts: number[]) => ts.map((t, h) => pt(startTime + (i * 24 + h) * HOUR, { temperature: Math.fround(t), dewPoint: Math.fround(-t) }))
+    // 第 1 天平均 22.0733 → 22.1（先舍后算会得 22.0）；后两天平均 22.15、22.45，正好一半
+    const d = toChartData(reply([...day(0, [22.04, 22.04, 22.14]), ...day(1, [22.1, 22.2]), ...day(2, [22.4, 22.5])]), '7日', NOW)
+    expect(d.rows.slice(0, 3).map((r) => r[0])).toEqual([22.1, 22.2, 22.5])
+    expect(d.rows.slice(0, 3).map((r) => r[1])).toEqual([-22.1, -22.2, -22.5])
+  })
   it('窗口外的点丢弃', () => {
     const { startTime } = statsWindow('7日', NOW)
     const d = toChartData(reply([pt(startTime - HOUR, { temperature: 99 })]), '7日', NOW)
