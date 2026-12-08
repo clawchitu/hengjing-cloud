@@ -1,0 +1,503 @@
+syntax = "proto3";
+
+package ctrl.v1;
+option  go_package = "kxjserver/ctrl/api/gen/v1;ctrlpb";
+
+import "shared/api/shared.proto";
+import "pcfg/api/pcfg.proto";
+import "ctrlcb/api/ctrlcb.proto";
+import "github.com/mwitkow/go-proto-validators@v0.3.2/validator.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/empty.proto";
+
+// CtrlService 控制屏服务
+service CtrlService {
+
+  /// 控制屏 JSON 指令透传
+
+  // 控制屏请求：
+  // 1、项目设备数据查看
+  // 2、项目系统设置
+  rpc PassCtrlMessage(ctrlcb.v1.PassCtrlMessageRequest) returns (ctrlcb.v1.PassCtrlMessageResponse);
+
+  // 获取控制屏异步响应信息（前端用）
+  rpc GetCallbackResult(GetCallbackResultRequest) returns (GetCallbackResultResponse);
+
+  rpc RealtimeDataReply(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse);
+
+  // 同步返回类消息(MessageType 200-205，服务端固定 message_type，忽略请求中的取值)
+  rpc RoomTemperatureDataGet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse); // 200 房间温控数据
+  rpc RoomTemperatureSet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse);     // 201 房间温控设置
+  rpc FreshDehumidifierGet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse); // 202 新风除湿机数据
+  rpc UnifiedCtrlSet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse);       // 203 统一控制设置
+  rpc RunningCtrlSet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse);       // 204 运行控制设置
+  rpc DeviceSummaryGet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse);     // 205 设备汇总信息
+  rpc ProjectRoomSwitchSet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse); // 206 房间开关设置
+  rpc AirSensorGet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse);         // 207 空气传感器数据
+  rpc AirSensorDataHourGet(ctrlcb.v1.PassCtrlMessageRequest)
+      returns (GetCallbackResultResponse); // 208 空气传感器数据(按小时)
+  rpc RoomTemperatureDataHourGet(ctrlcb.v1.PassCtrlMessageRequest)
+      returns (GetCallbackResultResponse);                                                  // 209 房间温控数据(按小时)
+  rpc RunningCtrlGet(ctrlcb.v1.PassCtrlMessageRequest) returns (GetCallbackResultResponse); // 210 运行控制数据
+
+  // 消息透传
+  rpc TransCtrlMessage(ctrlcb.v1.TransCtrlMessageRequest) returns (ctrlcb.v1.TransCtrlMessageResponse);
+  rpc GetTransMessageCallback(ctrlcb.v1.GetTransMessageCallbackRequest)
+      returns (ctrlcb.v1.GetTransMessageCallbackResponse);
+
+  rpc TransCtrlMessageSync(ctrlcb.v1.TransCtrlMessageRequest) returns (ctrlcb.v1.GetTransMessageCallbackResponse);
+
+  /// 群发透传消息
+  rpc BroadcastTransMessage(ctrlcb.v1.BroadcastTransMessageRequest) returns (ctrlcb.v1.BroadcastTransMessageResponse);
+  // 查询群发消息响应结果
+  rpc GetBroadcastResult(ctrlcb.v1.GetBroadcastResultRequest) returns (ctrlcb.v1.GetBroadcastResultResponse);
+  rpc GetBroadcastResultList(ctrlcb.v1.GetBroadcastResultListRequest)
+      returns (ctrlcb.v1.GetBroadcastResultListResponse);
+  // 批量删除群发消息记录
+  rpc BatchRemoveBroadcastResult(ctrlcb.v1.BatchRemoveBroadcastResultRequest) returns (google.protobuf.Empty);
+
+  // 批量统一控制下发（对多个项目下发 UnifiedCtrlSet，异步记录每个项目的执行结果）
+  rpc UnifiedCtrlsSend(ctrlcb.v1.UnifiedCtrlsSendRequest) returns (ctrlcb.v1.UnifiedCtrlsSendResponse);
+  // 查询批量统一控制的执行记录
+  rpc GetUnifiedCtrlsRecords(ctrlcb.v1.GetUnifiedCtrlsRecordsRequest)
+      returns (ctrlcb.v1.GetUnifiedCtrlsRecordsResponse);
+
+  // 查询控制屏上报的操作日志
+  rpc GetOperateLogs(ctrlcb.v1.GetOperateLogsRequest) returns (ctrlcb.v1.GetOperateLogsResponse);
+
+  // 查询控制屏存档记录
+  rpc GetDeviceArchive(GetDeviceArchiveRequest) returns (GetDeviceArchiveResponse);
+  rpc GetDeviceArchives(GetDeviceArchivesRequest) returns (GetDeviceArchivesResponse);
+  // 删除控制屏存档记录
+  rpc RemoveDeviceArchive(RemoveDeviceArchiveRequest) returns (RemoveDeviceArchiveResponse);
+  // 获取控制屏存档文件下载地址
+  rpc GetDeviceArchiveDownloadUrl(ctrlcb.v1.GetDeviceArchiveDownloadUrlRequest)
+      returns (ctrlcb.v1.GetDeviceArchiveDownloadUrlResponse);
+
+  // 查询控制屏报警记录
+  rpc GetDeviceAlarms(GetDeviceAlarmsRequest) returns (GetDeviceAlarmsResponse);
+  // 各个项目中各个等级的警报个数：[{'p1_id': [{'0': 20}, ..., {'k': 10}], ... }, {'pn_id': [...]}]
+  rpc CountAlarmsByProject(CountAlarmsByProjectRequest) returns (CountAlarmsByProjectResponse);
+  // 修改控制屏报警记录状态信息
+  rpc UpdateDeviceAlarm(UpdateDeviceAlarmRequest) returns (UpdateDeviceAlarmResponse);
+  rpc BatchDeleteDeviceAlarms(BatchDeleteDeviceAlarmsRequest) returns (BatchDeleteDeviceAlarmsResponse);
+  rpc GetDeviceAlarmStatics(GetDeviceAlarmStaticsRequest) returns (GetDeviceAlarmStaticsResponse);
+  rpc GetDeviceAlarmStaticsByModel(GetDeviceAlarmStaticsByModelRequest) returns (GetDeviceAlarmStaticsByModelResponse);
+  rpc GetDeviceAlarmStaticsByProject(GetDeviceAlarmStaticsByProjectRequest)
+      returns (GetDeviceAlarmStaticsByProjectResponse);
+
+  // 查询控制屏远程日志记录
+  rpc GetDeviceRemoteLogs(GetDeviceRemoteLogsRequest) returns (GetDeviceRemoteLogsResponse);
+  // 删除控制屏远程日志记录
+  rpc RemoveDeviceRemoteLog(RemoveDeviceRemoteLogRequest) returns (RemoveDeviceRemoteLogResponse);
+  // 获取控制屏远程日志文件下载地址
+  rpc GetDeviceRemoteLogDownloadUrl(GetDeviceRemoteLogDownloadUrlRequest)
+      returns (GetDeviceRemoteLogDownloadUrlResponse);
+
+  /// 项目信息
+
+  // 项目交付
+  rpc DeliveryProject(pcfg.v1.DeliveryProjectRequest) returns (pcfg.v1.DeliveryProjectResponse);
+  // 获取项目信息
+  rpc GetProjects(pcfg.v1.GetProjectsRequest) returns (pcfg.v1.GetProjectsResponse);
+  // 获取项目配置信息
+  rpc GetProjectConfigs(pcfg.v1.GetProjectConfigsRequest) returns (pcfg.v1.GetProjectConfigsResponse);
+
+  /// 控制屏操作日志
+
+  // 查询控制屏操作日志
+  rpc GetCtrlOplogs(GetCtrlOplogsRequest) returns (GetCtrlOplogsResponse);
+
+  /// 控制屏模式控制参数信息
+  rpc SaveCtrlModeItem(ctrlcb.v1.SaveCtrlModeItemRequest) returns (ctrlcb.v1.SaveCtrlModeItemResponse);
+  rpc GetCtrlMode(ctrlcb.v1.GetCtrlModeRequest) returns (ctrlcb.v1.GetCtrlModeResponse);
+  rpc RemoveCtrlModeItem(ctrlcb.v1.RemoveCtrlModeItemRequest) returns (ctrlcb.v1.RemoveCtrlModeItemResponse);
+
+  // 获取在线项目 ID 列表
+  rpc GetOnlineProjectIDList(GetOnlineProjectIDListRequest) returns (GetOnlineProjectIDListResponse);
+
+  /// 大屏相关接口
+  // 获取报警信息列表
+  rpc GetAlarmList(GetAlarmListRequest) returns (GetAlarmListResponse);
+  // 获取楼层信息
+  rpc GetHouseLayout(ctrlcb.v1.GetHouseLayoutRequest) returns (ctrlcb.v1.GetHouseLayoutResponse);
+  // 获取房间数据列表
+  rpc GetRoomDataList(GetRoomDataListRequest) returns (GetRoomDataListResponse);
+  // 获取设备数据列表
+  rpc GetDeviceDataList(GetDeviceDataListRequest) returns (GetDeviceDataListResponse);
+  // 获取在线离线项目数量
+  rpc GetOnlineOfflineProjectCount(GetOnlineOfflineProjectCountRequest) returns (GetOnlineOfflineProjectCountResponse);
+  // 按应用统计在线离线项目数量
+  rpc GetOnlineOfflineProjectCountByApp(GetOnlineOfflineProjectCountByAppRequest)
+      returns (GetOnlineOfflineProjectCountByAppResponse);
+  // 获取项目在线离线时长
+  rpc GetProjectOnlineOfflineDuration(GetProjectOnlineOfflineDurationRequest)
+      returns (GetProjectOnlineOfflineDurationResponse);
+  // 获取项目模式占比
+  rpc GetProjectModeRatio(GetProjectModeRatioRequest) returns (GetProjectModeRatioResponse);
+
+  // 获取项目评分历史
+  rpc GetProjectScoreHistory(GetProjectScoreHistoryRequest) returns (GetProjectScoreHistoryResponse);
+
+  // 获取项目数据汇总
+  rpc GetProjectDataSummary(GetProjectDataSummaryRequest) returns (GetProjectDataSummaryResponse);
+}
+
+// 控制屏异步响应回调
+
+message GetCallbackResultRequest {
+  string                request_id   = 1 [ (validator.field) = {msg_exists : true} ];
+  ctrlcb.v1.MessageType message_type = 2;
+}
+message GetCallbackResultResponse { string body = 1; }
+
+// 控制屏设备存档数据
+message GetDeviceArchiveRequest { string id = 1 [ (validator.field) = {msg_exists : true} ]; }
+message GetDeviceArchiveResponse { ctrlcb.v1.DeviceArchiveEntity device_archive = 1; }
+
+message GetDeviceArchivesRequest {
+  shared.v1.PageOptions       page_options = 1;
+  string                      project_id   = 2 [ (validator.field) = {msg_exists : true} ];
+  // deprecated
+  bool                        finished     = 3;
+  bool                        is_pilot     = 4;
+  ctrlcb.v1.DeviceArchiveType type         = 5;
+}
+message GetDeviceArchivesResponse {
+  repeated ctrlcb.v1.DeviceArchiveEntity device_archive_entities = 1;
+  int64                                  total                   = 2;
+}
+message RemoveDeviceArchiveRequest { string id = 1 [ (validator.field) = {msg_exists : true} ]; }
+message RemoveDeviceArchiveResponse {}
+
+// 控制屏设备告警信息
+
+message GetDeviceAlarmsRequest {
+  enum SortField {
+    NONE  = 0;
+    LEVEL = 1;
+  }
+  shared.v1.PageOptions       page_options     = 1;
+  ctrlcb.v1.DeviceAlarmStatus status           = 2;
+  string                      project_id       = 3;
+  int32                       level            = 4;
+  string                      content          = 5;
+  string                      error_code       = 6;
+  uint64                      timestamp        = 7;
+  shared.v1.SortOrder         level_sort_order = 8;
+  SortField                   level_sort_field = 9;
+  string                      distributor_id   = 10;
+  int64                       start_time       = 11;
+  int64                       end_time         = 12;
+  string                      model            = 13;
+  bool                        only_ongoing     = 14; // 仅查询当前故障（没有结束时间 end_timestamp）
+}
+message GetDeviceAlarmsResponse {
+  repeated ctrlcb.v1.DeviceAlarmEntity device_alarm_entities = 1;
+  int64                                total                 = 2;
+}
+
+// DeviceAlarmResultItem 控制屏报警个数统计项
+message DeviceAlarmResultItem {
+  int32 level  = 1;
+  int32 alarms = 2;
+}
+
+// DeviceAlarmResult 控制屏报警个数统计结果
+message DeviceAlarmResult {
+  string                         project_id     = 1;
+  repeated DeviceAlarmResultItem items          = 2;
+  int64                          last_timestamp = 3;
+}
+
+message CountAlarmsByProjectRequest { shared.v1.PageOptions page_options = 1; }
+message CountAlarmsByProjectResponse {
+  repeated DeviceAlarmResult results = 1;
+  int64                      total   = 2;
+}
+
+message UpdateDeviceAlarmRequest {
+  string                      id     = 1 [ (validator.field) = {msg_exists : true} ];
+  ctrlcb.v1.DeviceAlarmStatus status = 2 [ (validator.field) = {float_gte : 1, float_lte : 3} ];
+  string                      remark = 3;
+  string                      log    = 4;
+}
+message UpdateDeviceAlarmResponse { ctrlcb.v1.DeviceAlarmEntity device_alarm_entity = 1; }
+
+message BatchDeleteDeviceAlarmsRequest { repeated string ids = 1; }
+message BatchDeleteDeviceAlarmsResponse {}
+
+message GetDeviceAlarmStaticsRequest {
+  uint64          start_time  = 1;
+  uint64          end_time    = 2;
+  repeated string project_ids = 3;
+}
+message GetDeviceAlarmStaticsResponse {
+  message Data {
+    string project_code     = 1;
+    string project_name     = 2;
+    string distributor_name = 3;
+    string device_name      = 4;
+    string content          = 5;
+    int32  level            = 6;
+    int64  timestamp        = 7;
+  }
+  repeated Data entities = 1;
+}
+
+// 控制屏设备远程日志信息
+
+message GetDeviceRemoteLogsRequest {
+  shared.v1.PageOptions     page_options = 1;
+  string                    project_id   = 2;
+  bool                      finished     = 3;
+  google.protobuf.FieldMask field_mask   = 4;
+}
+message GetDeviceRemoteLogsResponse {
+  repeated ctrlcb.v1.DeviceRemoteLogEntity device_remote_log_entities = 1;
+  int64                                    total                      = 2;
+}
+message RemoveDeviceRemoteLogRequest { string id = 1 [ (validator.field) = {msg_exists : true} ]; }
+message RemoveDeviceRemoteLogResponse {}
+message GetDeviceRemoteLogDownloadUrlRequest {
+  string id           = 1 [ (validator.field) = {msg_exists : true} ];
+  string content_type = 2;
+}
+message GetDeviceRemoteLogDownloadUrlResponse { string url = 1; }
+
+/// 控制屏操作日志
+
+message CtrlOplog {
+  string                uri          = 1; // 访问接口
+  string                method       = 2; // 访问方式 GET/POST
+  string                client_ip    = 3; // 客户端 IP
+  string                user_id      = 4; // 用户ID
+  string                username     = 5; // 用户名
+  string                resume       = 6; // 简述
+  string                project_id   = 7;
+  string                request_id   = 8;
+  string                record_id    = 9;
+  ctrlcb.v1.MessageType message_type = 10;
+  string                body         = 11;
+}
+message CtrlOplogEntity {
+  string                id           = 1;
+  string                created_at   = 2;
+  string                updated_at   = 3;
+  string                creator      = 4;
+  string                updater      = 5;
+
+  string                uri          = 6;
+  string                method       = 7;
+  string                client_ip    = 8;
+  string                user_id      = 9;
+  string                username     = 10;
+  string                resume       = 11;
+
+  string                project_id   = 12;
+  string                request_id   = 13;
+  string                record_id    = 14;
+  ctrlcb.v1.MessageType message_type = 15;
+  string                body         = 16;
+}
+
+message GetCtrlOplogsRequest {
+  shared.v1.PageOptions page_options = 1;
+  string                uri          = 2;
+  string                method       = 3;
+  string                client_ip    = 4;
+
+  string                user_id      = 5;
+  string                username     = 6;
+
+  string                project_id   = 7;
+}
+message GetCtrlOplogsResponse {
+  repeated CtrlOplogEntity ctrl_oplog_entities = 1;
+  int64                    total               = 2;
+}
+
+message GetOnlineProjectIDListRequest {}
+message GetOnlineProjectIDListResponse { repeated string ids = 1; }
+
+/// 大屏相关
+message GetAlarmListRequest {
+  string                distributor_id = 1;
+  int64                 start_time     = 2;
+  int64                 end_time       = 3;
+  shared.v1.PageOptions page_options   = 4;
+  string                project_id     = 5;
+}
+message GetAlarmListResponse {
+  message Data {
+    string                      project_code        = 1;
+    string                      project_name        = 2;
+    string                      project_id          = 3;
+    string                      device_name         = 4;
+    string                      content             = 5;
+    int32                       level               = 6;
+    int64                       timestamp           = 7;
+    uint64                      end_timestamp       = 17;
+    string                      error_code          = 8;
+    string                      log                 = 9;
+    ctrlcb.v1.DeviceAlarmStatus status              = 10;
+    string                      distributor_name    = 11;
+    string                      distributor_code    = 12;
+    string                      distributor_id      = 13;
+    string                      equipment_type      = 14;
+    string                      equipment_type_name = 15;
+    string                      model               = 16;
+    string                      app_name            = 18;
+  }
+  repeated Data entities = 1;
+  int64         total    = 2;
+}
+
+message GetRoomDataListRequest {
+  string project_id = 1;
+  string room_id    = 2;
+  int64  start_time = 3;
+  int64  end_time   = 4;
+}
+message GetRoomDataListResponse { repeated ctrlcb.v1.RoomData entities = 1; }
+
+message GetDeviceDataListRequest {
+  string project_id = 1;
+  string device_id  = 2;
+  int64  start_time = 3;
+  int64  end_time   = 4;
+}
+message GetDeviceDataListResponse { repeated ctrlcb.v1.DeviceData entities = 1; }
+
+message GetOnlineOfflineProjectCountRequest {
+  string distributor_id = 1;
+  string region         = 2;
+}
+message GetOnlineOfflineProjectCountResponse {
+  int64 online_count  = 1;
+  int64 offline_count = 2;
+}
+
+message GetOnlineOfflineProjectCountByAppRequest {}
+message GetOnlineOfflineProjectCountByAppResponse {
+  message Entity {
+    string app_id   = 1;
+    string app_name = 2;
+    int32  online   = 3;
+    int32  offline  = 4;
+  }
+  repeated Entity entities = 1;
+}
+
+message GetDeviceAlarmStaticsByModelRequest {
+  enum SortField {
+    NONE  = 0;
+    MODEL = 1;
+    COUNT = 2;
+  }
+  shared.v1.PageOptions page_options = 1;
+  int64                 start_time   = 2;
+  int64                 end_time     = 3;
+  SortField             sort_field   = 4;
+  shared.v1.SortOrder   sort_order   = 8;
+}
+message GetDeviceAlarmStaticsByModelResponse {
+  message Entity {
+    string model    = 1;
+    int64  count    = 2;
+    string category = 3;
+  }
+  repeated Entity entities    = 1;
+  int64           total       = 2;
+  int64           alarm_total = 3;
+}
+
+message GetDeviceAlarmStaticsByProjectRequest {
+  enum SortField {
+    NONE  = 0;
+    L1    = 1;
+    L2    = 2;
+    L3    = 3;
+    L4    = 4;
+    L5    = 5;
+    TOTAL = 6;
+  }
+  shared.v1.PageOptions page_options = 1;
+  int64                 start_time   = 2;
+  int64                 end_time     = 3;
+  SortField             sort_field   = 4;
+  shared.v1.SortOrder   sort_order   = 8;
+}
+message GetDeviceAlarmStaticsByProjectResponse {
+  message Entity {
+    string project_id = 1;
+    int64  l1_count   = 2;
+    int64  l2_count   = 3;
+    int64  l3_count   = 4;
+    int64  l4_count   = 5;
+    int64  l5_count   = 6;
+    int64  total      = 7;
+  }
+  repeated Entity entities    = 1;
+  int64           total       = 2;
+  int64           alarm_total = 3;
+}
+
+message GetProjectModeRatioRequest {
+  string region         = 1;
+  string distributor_id = 2;
+}
+message GetProjectModeRatioResponse {
+  message Entity {
+    int32 mode  = 1;
+    int64 count = 2;
+  }
+  repeated Entity entities = 1;
+}
+
+message GetProjectScoreHistoryRequest { string project_id = 1; }
+message GetProjectScoreHistoryResponse {
+  message Entity {
+    int32 year  = 1;
+    int32 month = 2;
+    float score = 3;
+  }
+  repeated Entity entities = 1;
+}
+
+message GetProjectDataSummaryRequest {
+  int32 days       = 1; // 表示需要统计的天数，从当前日期向前计算
+  int64 start_date = 2;
+  int64 end_date   = 3;
+}
+message GetProjectDataSummaryResponse {
+  int32 total_projects        = 2;  // 总项目数
+  int32 new_projects          = 3;  // 新增项目数
+  float total_area            = 4;  // 总建筑面积
+  float new_area              = 5;  // 新增建筑面积
+  int32 total_rooms           = 6;  // 总房间数量
+  int32 new_rooms             = 7;  // 新增房间数量
+  int32 total_meters          = 8;  // 总计量表数量
+  int32 new_meters            = 9;  // 新增计量表数量
+  int32 total_access_devices  = 10; // 总接入设备数量
+  int32 new_access_devices    = 11; // 新增接入设备数量
+  int32 total_control_devices = 12; // 总控制设备数量
+  int32 new_control_devices   = 13; // 新增控制设备数量
+}
+
+message GetProjectOnlineOfflineDurationRequest {
+  message Data {
+    string project_id = 1;
+    int64  start_time = 2;
+  }
+  repeated Data data     = 1;
+  int64         end_time = 2;
+}
+message GetProjectOnlineOfflineDurationResponse {
+  message Entity {
+    string project_id = 1;
+    int64  online     = 2; // 在线时长（秒）
+    int64  offline    = 3; // 离线时长（秒）
+  }
+  repeated Entity entities = 1;
+}
