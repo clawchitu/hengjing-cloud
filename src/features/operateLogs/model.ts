@@ -24,7 +24,7 @@ export interface RawOperateLogs { entities?: RawOperateLog[]; total?: string | n
 
 export type LogResult = 'ok' | 'fail' | 'unknown'
 export interface LogItem {
-  /** content[].content 原样；空为 '' */
+  /** content[].content 原样（含首尾空白）；缺失或不是字符串为 '' */
   text: string
   result: LogResult
   /** 只在失败时有意义；后端没给为 '' */
@@ -52,7 +52,8 @@ const FMT = new Intl.DateTimeFormat('zh-CN', {
 export function secondsToBeijing(v: unknown): string | null {
   if (typeof v !== 'number' && (typeof v !== 'string' || !/^\d+$/.test(v.trim()))) return null
   const n = Number(v)
-  if (!Number.isSafeInteger(n) || n <= 0) return null
+  // 上限 1e11 秒（约公元 5138 年）：13 位的毫秒值不当成秒显示成几万年后
+  if (!Number.isSafeInteger(n) || n <= 0 || n >= 1e11) return null
   const d = new Date(n * 1000)
   if (Number.isNaN(d.getTime())) return null
   const p = Object.fromEntries(FMT.formatToParts(d).map((x) => [x.type, x.value]))
@@ -63,7 +64,8 @@ export const toResult = (v: unknown): LogResult => (v === 1 ? 'ok' : v === 2 ? '
 
 function toItem(c: RawOperateContent | null | undefined): LogItem {
   const result = toResult(c?.result)
-  return { text: str(c?.content), result, failReason: result === 'fail' ? str(c?.fail_reason) : '' }
+  // 操作内容原样保留（不去首尾空格、不拼接）；只有不是字符串时才当作没有
+  return { text: typeof c?.content === 'string' ? c.content : '', result, failReason: result === 'fail' ? str(c?.fail_reason) : '' }
 }
 
 export function toLogRow(e: RawOperateLog, index: number): LogRow {
@@ -100,4 +102,5 @@ export const LOGS_TEXT = {
   emptyNote: '当前账号下还没有操作记录',
   unknownProject: '未知项目',
   noReason: '未返回原因',
+  emptyPage: '这一页没有记录',
 } as const

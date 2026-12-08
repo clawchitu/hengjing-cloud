@@ -40,7 +40,7 @@ function ItemRow({ it }: { it: LogItem }) {
   return (
     <>
       <div>
-        {it.text || <span className="faint">—</span>}
+        {it.text.trim() ? it.text : <span className="faint">—</span>}
         {it.result === 'fail' && <span className="reason">{it.failReason || LOGS_TEXT.noReason}</span>}
       </div>
       <div><Badge variant={r.variant}>{r.label}</Badge></div>
@@ -76,7 +76,8 @@ export default function Logs() {
   if (logs.status === 'error') return <div className="page">{head(LOGS_TEXT.failed)}{box(faTriangleExclamation, LOGS_TEXT.failed, logs.errorText || LOGS_TEXT.retryNote, { alert: true, retry: true })}</div>
 
   const rows = logs.data?.rows ?? []
-  if (!rows.length && logs.current && page <= pages) return <div className="page">{head(`共 ${total} 条`)}{box(faClockRotateLeft, LOGS_TEXT.empty, LOGS_TEXT.emptyNote)}</div>
+  // 总数为 0 才是「暂无」；总数不为 0 但这一页是空的（后端少回了）照样画表格和分页，用户还能翻去别的页
+  if (!rows.length && logs.current && total === 0) return <div className="page">{head(`共 ${total} 条`)}{box(faClockRotateLeft, LOGS_TEXT.empty, LOGS_TEXT.emptyNote)}</div>
 
   // 翻页中（还在显示上一页）：表格调淡、分页禁用，不换成转圈
   const turning = !logs.current
@@ -94,6 +95,7 @@ export default function Logs() {
           </TableRow></TableHeader>
           <TableBody>
             {rows.map((r) => <Row key={r.id} r={r} project={byId.get(r.projectId)} />)}
+            {!rows.length && !turning && <TableRow><TableCell colSpan={4} className="faint" style={{ textAlign: 'center' }}>{LOGS_TEXT.emptyPage}</TableCell></TableRow>}
           </TableBody>
         </Table>
         <Pager total={total} page={page} size={LOG_PAGE_SIZE} onPage={setPage} disabled={turning}

@@ -9,7 +9,7 @@ describe('secondsToBeijing', () => {
   it('秒级时间戳（字符串）→ 北京时间', () => expect(secondsToBeijing('1796283335')).toBe('2026-12-03 15:35:35'))
   it('数字也行', () => expect(secondsToBeijing(1796283335)).toBe('2026-12-03 15:35:35'))
   it('UTC 跨天：北京时间是第二天', () => expect(secondsToBeijing(String(Date.UTC(2026, 10, 30, 16, 0, 1) / 1000))).toBe('2026-12-01 00:00:01'))
-  it.each([undefined, null, '', '0', 0, -5, 'abc', '12.5', '1e9', {}, NaN, '99999999999999999999'])('缺失、0、不合法（%s）→ null，不显示成 1970 年', (v) => expect(secondsToBeijing(v)).toBeNull())
+  it.each([undefined, null, '', '0', 0, -5, 'abc', '12.5', '1e9', {}, NaN, '99999999999999999999', '1796283335000', 1796283335000])('缺失、0、不合法、毫秒值（%s）→ null，不显示成 1970 年', (v) => expect(secondsToBeijing(v)).toBeNull())
 })
 
 describe('toResult', () => {
@@ -40,6 +40,10 @@ describe('toLogRow', () => {
   it('内容不拼设备名、不拼设定值', () => {
     const r = toLogRow({ content: [{ device_name: '客厅面板', value: '26', content: '温度', result: 1 }] }, 0)
     expect(r.items[0].text).toBe('温度')
+  })
+  it('内容原样保留：首尾空白、中间的空格和换行都不动；纯空白也原样（页面按空内容显示「—」）', () => {
+    const r = toLogRow({ content: [{ content: '  操作  ', result: 1 }, { content: '第一行\n 第二行', result: 1 }, { content: '   ', result: 1 }] }, 0)
+    expect(r.items.map((i) => i.text)).toEqual(['  操作  ', '第一行\n 第二行', '   '])
   })
   it('失败带原因；失败没给原因为空串；成功时即使带了 fail_reason 也不取', () => {
     const r = toLogRow({ content: [{ content: 'a', result: 2, fail_reason: '设备离线' }, { content: 'b', result: 2 }, { content: 'c', result: 1, fail_reason: 'x' }] }, 0)

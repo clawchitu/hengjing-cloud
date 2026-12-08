@@ -61,6 +61,14 @@ describe('H1 放行规则', () => {
     expect(READ_ALLOW.some((e) => /password/i.test(e))).toBe(false)
   })
 
+  it('操作日志列表在白名单里（只读查询）：POST 放行，其它方法、相近路径拦', () => {
+    expect(READ_ALLOW).toContain('POST /ctrl/operate-logs')
+    expect(decide('POST', api('/ctrl/operate-logs')).action).toBe('allow')
+    expect(decide('GET', api('/ctrl/operate-logs')).action).toBe('abort')
+    expect(decide('POST', api('/ctrl/operate-log')).action).toBe('abort')
+    expect(decide('POST', api('/ctrl/operate-logs/x')).action).toBe('abort')
+  })
+
   it('白名单内的读请求放行，方法或路径不完全一致就拦', () => {
     for (const e of READ_ALLOW) {
       const [m, p] = e.split(' ')

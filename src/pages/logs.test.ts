@@ -196,7 +196,7 @@ describe('分页（服务端分页，每页 20 条）', () => {
     expect(cells(rows()[0])[3].textContent).toContain('操作 21')
   })
 
-  it('快速连点：晚回来的旧一页不会盖掉最后点的那一页', async () => {
+  it('翻页还没回来时不能再点别的页（挡住乱序）；回来后显示的是点的那一页', async () => {
     const base = pageOf(100)
     const pending: Record<number, () => void> = {}
     backend((c, n) => {
@@ -242,6 +242,37 @@ describe('分页（服务端分页，每页 20 条）', () => {
     await click(screen.getByRole('button', { name: '刷新' }))
     expect(logCalls(be)).toHaveLength(n + 1)
     expect(logCalls(be).at(-1)!.body).toEqual({ page_options: { page: 2, limit: 20 } })
+  })
+})
+
+describe('换账号', () => {
+  it('停在第 2 页时换了另一个账号登录：不留旧账号的记录，重新从加载开始，只显示新账号的数据', async () => {
+    let who = 'u1'
+    const be = fakeBackend({
+      '/auth/login': () => json({ access_token: jwt(who), refresh_token: 'R-' + who, expires_in: 7200 }),
+      '/me': () => json({ user_entity: { id: who, name: who, mobile: who === 'u1' ? '10000000001' : '10000000002' }, permission_paths: [OPERATE_LOGS_ROUTE] }),
+      '/ctrl/projects': () => json({ project_entities: [P1, P2] }),
+      '/integrated-projects': () => json({ entities: [{ id: 'g1', code: '2', name: '五恒集成项目', distributor_id: 'D1', project_ids: ['p1'] }] }),
+      '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '测试经销商' }] }),
+      '/apps': () => json({}),
+      [OPERATE_LOGS_PATH]: (c) => (who === 'u1' ? pageOf(47)(c) : json({ total: '1', entities: [entity(900, { content: [{ content: '新账号的操作', result: 1 }] })] })),
+    })
+    await open()
+    await click(pageBtn('下一页'))
+    expect(cells(rows()[0])[3].textContent).toContain('操作 21')
+    who = 'u2'
+    const seen: string[] = []
+    const obs = new MutationObserver(() => { seen.push(main()?.textContent ?? '') })
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+    await act(async () => { await signIn('u2', 'pw', true) })
+    await waitFor(() => expect(main().textContent).toContain('新账号的操作'))
+    obs.disconnect()
+    expect(rows()).toHaveLength(1)
+    // 换账号之后发的日志请求都带新账号的令牌；过程中没有出现过「新账号 + 旧账号的行」
+    const after = logCalls(be).filter((c) => c.headers.Authorization === `Bearer ${jwt('u2')}`)
+    expect(after.length).toBeGreaterThan(0)
+    expect(main().textContent).not.toContain('操作 21')
+    expect(seen.filter((t) => t.includes('操作 21'))).toEqual([])
   })
 })
 
@@ -303,6 +334,17 @@ describe('四种状态', () => {
     await open()
     await waitFor(() => expect(box()!.textContent).toContain(LOGS_FORBIDDEN_TEXT))
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('操作日志')
+  })
+
+  it('总数不为 0 但这一页没给记录：不说「暂无操作日志」，表格和分页照样在，可以翻去别的页', async () => {
+    const be = backend((c) => ((c.body as { page_options: { page: number } }).page_options.page === 2 ? json({ total: '47' }) : pageOf(47)(c)))
+    await open()
+    await click(pageBtn('下一页'))
+    expect(box()).toBeNull()
+    expect(rows().map((r) => r.textContent)).toEqual([LOGS_TEXT.emptyPage])
+    await click(pageBtn('3'))
+    expect(logCalls(be).at(-1)!.body).toEqual({ page_options: { page: 3, limit: 20 } })
+    expect(rows()).toHaveLength(7)
   })
 
   it('回包形状不对（entities 不是数组）：按空处理，不白屏', async () => {
