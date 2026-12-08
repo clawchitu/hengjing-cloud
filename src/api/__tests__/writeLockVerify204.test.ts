@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { BLOCK_204_CONTROL_TYPE, BLOCK_204_NO_READING, BLOCK_204_NOT_SETTABLE, blocked204, matchRunningCtrl, settable204, VERIFIABLE_FIELDS } from '../writeLockVerify'
+import { BLOCK_204_CONTROL_TYPE, BLOCK_204_NO_READING, BLOCK_204_NOT_SETTABLE, blocked204 as blocked, matchRunningCtrl as match, settable204 as settable, VERIFIABLE_FIELDS } from '../writeLockVerify'
 import { checkSentRecord } from '../writeLock'
+import { flat210 } from './setDataFixtures'
 
 const ID = 1514027092
+// 用例里的 210 读数写成扁平数值，这里统一换成 SetData（没写的保持缺失）
+const matchRunningCtrl = (r: Parameters<typeof match>[0], reply: object | null, o: { connected: boolean }) => match(r, reply && flat210(reply), o)
+const settable204 = (r: object) => settable(flat210(r))
+const blocked204 = (r: object | null, id: number | null, changed: string[]) => blocked(r && flat210(r), id, changed)
 const NONE = { controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: -1, switch: -1 }
 const ON = { connected: true }
 const rec = (t: Partial<typeof NONE>) => ({ msg: 204, deviceId: ID, target: { ...NONE, ...t } })
@@ -33,6 +38,13 @@ describe('matchRunningCtrl（204 → 210）', () => {
     expect(matchRunningCtrl(rec({ dewPoint: 13.5 }), live, ON)).toMatchObject({ verdict: 'unchanged' })
     expect(matchRunningCtrl(rec({ dewPoint: 13 }), { ...live, dewPoint: 65536 }, ON)).toMatchObject({ verdict: 'unverifiable' })
     expect(matchRunningCtrl(rec({ dewPoint: 13 }), { ...live, controlType: -1 }, ON)).toMatchObject({ verdict: 'unverifiable' })
+  })
+  it('SetData 整个缺失 → 无法核对（不能当 0 判未变化或已生效）；SetData 在、value 为 0 → 真实的 0，照常比对', () => {
+    const { dewPoint: _d, ...missing } = live
+    expect(matchRunningCtrl(rec({ dewPoint: 13 }), missing, ON)).toEqual({ verdict: 'unverifiable', fields: { dewPoint: 'unverifiable' } })
+    expect(matchRunningCtrl(rec({ dewPoint: 0 }), missing, ON)).toMatchObject({ verdict: 'unverifiable' })
+    expect(matchRunningCtrl(rec({ dewPoint: 13 }), { ...live, dewPoint: 0 }, ON)).toMatchObject({ verdict: 'unchanged' })
+    expect(matchRunningCtrl(rec({ dewPoint: 0 }), { ...live, dewPoint: 0 }, ON)).toMatchObject({ verdict: 'applied' })
   })
   it('浮点 0.05 边界：差 0.04 判一致，差 0.05 判未变化', () => {
     expect(matchRunningCtrl(rec({ dewPoint: 13.04 }), live, ON)).toMatchObject({ verdict: 'applied' })
@@ -87,9 +99,10 @@ describe('settable204：210 读到 -1 的那一项不能设置（后端 11/25 �
       controlType: BLOCK_204_CONTROL_TYPE, dewPoint: BLOCK_204_CONTROL_TYPE, humiditySet: BLOCK_204_CONTROL_TYPE, windSpeed: null, switch: null,
     })
   })
-  it('风速、开关读到 -1 也禁用；缺省 0、65536 不禁用', () => {
+  it('风速、开关读到 -1 也禁用；普通标量缺省 0、65536 不禁用；露点、湿度的 SetData 整个缺失 → 禁用', () => {
     expect(settable204({ ...live, windSpeed: -1, switch: -1 })).toMatchObject({ windSpeed: BLOCK_204_NOT_SETTABLE, switch: BLOCK_204_NOT_SETTABLE })
-    expect(settable204({ id: ID })).toEqual({ controlType: null, dewPoint: null, humiditySet: null, windSpeed: null, switch: null })
+    expect(settable204({ id: ID })).toEqual({ controlType: null, dewPoint: BLOCK_204_NOT_SETTABLE, humiditySet: BLOCK_204_NOT_SETTABLE, windSpeed: null, switch: null })
+    expect(settable204({ id: ID, dewPoint: 0, humiditySet: 0 })).toEqual({ controlType: null, dewPoint: null, humiditySet: null, windSpeed: null, switch: null })
     expect(settable204({ ...live, humiditySet: 65536 }).humiditySet).toBeNull()
   })
 })
@@ -113,6 +126,11 @@ describe('blocked204（按后端 11/25 答复：不再整次拦截，只拦改�
     expect(blocked204(ct, ID, ['windSpeed', 'switch'])).toBeNull()
     expect(blocked204(ct, ID, ['controlType'])).toMatch(/「控制类型」不能设置/)
     expect(blocked204(ct, ID, ['dewPoint'])).toMatch(/「露点设定」不能设置/)
+  })
+  it('改的那一项 SetData 整个缺失：拦下；没改的缺失不影响', () => {
+    const { dewPoint: _d, ...missing } = live
+    expect(blocked204(missing, ID, ['dewPoint'])).toMatch(/「露点设定」不能设置，未下发/)
+    expect(blocked204(missing, ID, ['windSpeed'])).toBeNull()
   })
   it('改了读到 -1 的那一项：拦下', () => {
     expect(blocked204(live, ID, ['humiditySet'])).toMatch(/「湿度设定」不能设置，未下发/)

@@ -33,6 +33,11 @@ service CtrlCBService {
   rpc PutDevicesStat(PutDevicesStatRequest) returns (google.protobuf.Empty);
   rpc PutRoomsStat(PutRoomsStatRequest) returns (google.protobuf.Empty);
 
+  // 控制屏上报操作日志(控制屏端调用)
+  rpc PutScreenCtrlOpLog(ScreenCtrlOpLog) returns (PutScreenCtrlOpLogResponse);
+  // 查询控制屏操作日志
+  rpc GetOperateLogs(GetOperateLogsRequest) returns (GetOperateLogsResponse);
+
   // 获取控制屏存档文件上传地址
   rpc GetDeviceArchiveUploadUrl(GetDeviceArchiveUploadUrlRequest) returns (GetDeviceArchiveUploadUrlResponse);
   // 获取控制屏存档文件下载地址
@@ -347,6 +352,7 @@ enum MessageType {
   AirSensorDataHourGet        = 208; // 获取空气传感器数据（按小时）
   RoomTemperatureDataHourGet  = 209; // 获取房间温控数据（按小时）
   RunningCtrlGet              = 210; // 获取运行控制数据
+  UnifiedCtrlGet              = 211; // 获取统一控制数据
 }
 
 // CtrlMessage 控制屏消息
@@ -1874,14 +1880,27 @@ message UnifiedCtrlSetQuery {
     OPERATION_MODE_REFRIGERATION_HEATING    = 15;  // 冷热过度模式
     OPERATION_MODE_AUTO                     = 100; // 自动模式
   }
-  int32         system_switch = 1; // 系统开关 - -1: 不变，1: 开启，0: 关闭
-  OperatingMode system_mode   = 2; // 运行模式
-  int32         room_switch   = 3; // 房间开关 - -1: 不变，1: 开启，0: 关闭
-  float         room_temp     = 4; // 房间温度 - -1: 不变，其他值为设定温度
+  int32         system_switch             = 1; // 系统开关 - -1: 不变，1: 开启，0: 关闭
+  OperatingMode system_mode               = 2; // 运行模式
+  int32         room_switch               = 3; // 房间开关 - -1: 不变，1: 开启，0: 关闭
+  float         room_temp                 = 4; // 房间温度 - -1: 不变，其他值为设定温度
+  int32         fresh_dehumidifier_switch = 5; // 新风除湿机开关 - -1: 不变，1: 开启，0: 关闭
+  int32         control_type              = 6; // 当前控制类型 - 1: 露点控制, 0: 湿度控制，-1: 露点与湿度均不可控
+  float         dew_point                 = 7; // 露点 - 值为 [-1] 时，前端显示为 [--]
+  float         humidity_set              = 8; // 设定湿度 - 值为 [-1] 时，前端显示为 [--]
 }
 message UnifiedCtrlSetReply {
   bool   success = 1;
   string msg     = 2;
+}
+
+message UnifiedCtrlGetQuery {}
+message UnifiedCtrlGetReply {
+  int32                             system_switch        = 1; // 系统开关 - -1: 不变，1: 开启，0: 关闭
+  UnifiedCtrlSetQuery.OperatingMode system_mode          = 2; // 运行模式
+  int32                             room_switch          = 3; // 房间开关 - -1: 不变，1: 开启，0: 关闭
+  float                             room_temp            = 4; // 房间温度 - -1: 不变，其他值为设定温度
+  repeated UnifiedCtrlSetQuery.OperatingMode allow_modes = 5; // 允许的运行模式
 }
 
 message RoomTemperatureDataGetQuery {}
@@ -1894,15 +1913,21 @@ message RoomTemperatureDataGetReply {
       bool   is_change   = 4; // 该末端是否支持关闭，目前进全空气末端不允许关闭
       int32 switch       = 5; // 开关 - 1为开启，0为关闭，-1为不变
     }
-    int64  id                          = 1;  // 设备ID
-    string name                        = 2;  // 设备名称
-    float  temperature                 = 3;  // 室内温度
-    float  humidity                    = 4;  // 湿度
-    float  dew_point                   = 5;  // 露点
-    float  set_temp                    = 6;  // 设定温度
-    float  set_humi                    = 7;  // 设定湿度
-    int32  wind_speed                  = 8;  // 风速 - 数字即为风速档位，100为自动风速
-    int32  eco                         = 9;  // 节能模式 - 1为节能，0为标准
+    message SetData {
+      float value      = 1; // 当前值
+      float min        = 2; // 最小值
+      float max        = 3; // 最大值
+      bool  allow_auto = 4; // 是否允许自动
+    }
+    int64   id                         = 1;  // 设备ID
+    string  name                       = 2;  // 设备名称
+    float   temperature                = 3;  // 室内温度
+    float   humidity                   = 4;  // 湿度
+    float   dew_point                  = 5;  // 露点
+    SetData set_temp                   = 6;  // 设定温度
+    SetData set_humi                   = 7;  // 设定湿度
+    SetData wind_speed                 = 8;  // 风速 - 数字即为风速档位，100为自动风速
+    int32   eco                        = 9;  // 节能模式 - 1为节能，0为标准
     int32 switch                       = 13; // 开关 - 1为开启，0为关闭，-1为不变
     int32                 mode         = 14; // 工作模式 - 0为制冷，1为制热，2为通风
     repeated WorkModeData end_modes    = 15;
@@ -1962,14 +1987,19 @@ message DeviceSummaryGetReply {
 
 message RunningCtrlGetQuery { int64 device_id = 1; }
 message RunningCtrlGetReply {
-  int64  id           = 1; // 设备ID
-  string name         = 2; // 设备名称
-  int32  control_type = 3; // 当前控制类型 - 1: 露点控制, 0: 湿度控制，-1: 露点与湿度均不可控
-  float  dew_point    = 4; // 露点 - 值为 [-1] 时，前端显示为 [--]
-  float  humidity_set = 5; // 设定湿度 - 值为 [-1] 时，前端显示为 [--]
-  int32  wind_speed   = 6; // 设定风速 - 0: 低, 1: 高, 2: 自动
-  int32 switch        = 7; // 开关 - 1为开启，0为关闭，-1为不变
-  bool can_change     = 8; // 是否可以更改控制类型
+  message SetData {
+    float value = 1; // 当前值
+    float min   = 2; // 最小值
+    float max   = 3; // 最大值
+  }
+  int64   id           = 1; // 设备ID
+  string  name         = 2; // 设备名称
+  int32   control_type = 3; // 当前控制类型 - 1: 露点控制, 0: 湿度控制，-1: 露点与湿度均不可控
+  SetData dew_point    = 4; // 露点 - 值为 [-1] 时，前端显示为 [--]
+  SetData humidity_set = 5; // 设定湿度 - 值为 [-1] 时，前端显示为 [--]
+  int32   wind_speed   = 6; // 设定风速 - 0: 低, 1: 高, 2: 自动
+  int32 switch         = 7; // 开关 - 1为开启，0为关闭，-1为不变
+  bool can_change      = 8; // 是否可以更改控制类型
 }
 
 message RunningCtrlSetQuery {
@@ -1992,4 +2022,109 @@ message ProjectRoomSwitchSetQuery {
 message ProjectRoomSwitchSetReply {
   bool   success = 1;
   string msg     = 2;
+}
+
+message ScreenCtrlOpLog {
+  message OperateContent {
+    int64  device_id   = 1; // 设备ID
+    string device_name = 2; // 设备名称
+    string value       = 3; // 设定值
+    string content     = 4; // 操作内容
+    int32  result      = 5; // 操作结果 - 1: 成功, 2: 失败
+    string fail_reason = 6; // 失败原因
+  }
+  string                  project_id     = 1; // 项目ID
+  int32                   log_type       = 2; // 日志类型
+  // enum LogType {
+  //   LOG_TYPE_UNSPECIFIED            = 0;
+  //   LOG_TYPE_AIR_CONDITIONER        = 1;    // 空调
+  //   LOG_TYPE_AIR_SENSOR             = 2;    // 空气传感器
+  //   LOG_TYPE_AIR_PROCESSOR          = 3;    // 新风机
+  //   LOG_TYPE_PANEL                  = 4;    // 面板
+  //   LOG_TYPE_CENTRAL_CONTROLLER     = 5;    // 集中控制器
+  //   LOG_TYPE_FAN                    = 8;    // 排风扇
+  //   LOG_TYPE_MIX_WATER              = 9;    // 混水回路
+  //   LOG_TYPE_CENTRAL_HEATING        = 10;   // 集中供热
+  //   LOG_TYPE_PURIFIER               = 11;   // 净化器
+  //   LOG_TYPE_TAP_WATER              = 12;   // 自来水阀
+  //   LOG_TYPE_OUT_DOOR_TEMPERATURE   = 13;   // 室外温度
+  //   LOG_TYPE_FREE_COOLING           = 14;   // 免费制冷设备
+  //   LOG_TYPE_AMMETER                = 15;   // 电表
+  //   LOG_TYPE_DEHUMIDIFY_CONDITIONER = 16;   // 除湿空调
+  //   LOG_TYPE_AIR_SENSOR_OUTDOORS    = 17;   // 户外传感器
+  //   LOG_TYPE_BOILER                 = 18;   // 锅炉
+  //   LOG_TYPE_HUMIDIFIER             = 19;   // 加湿器
+  //   LOG_TYPE_DEHUMIDIFIER           = 20;   // 除湿器
+  //   LOG_TYPE_GATEWAY                = 21;   // 网关
+  //   LOG_TYPE_HEAT_METER             = 22;   // 热量表
+  //   LOG_TYPE_DIRECT_LOOP            = 23;   // 直通回路
+  //   LOG_TYPE_CENTRAL_HEATING_LOOP   = 24;   // 集中供热回路
+  //   LOG_TYPE_TEMPERATURE            = 25;   // 温度传感器
+  //   LOG_TYPE_PRESSURE               = 26;   // 压力传感器
+  //   LOG_TYPE_HB_SENSOR              = 27;   // 人体感应器
+  //   LOG_TYPE_HOT_WATER              = 28;   // 热水泵
+  //   LOG_TYPE_MIND_PANEL             = 29;   // 智能面板
+  //   LOG_TYPE_DIRECT_LOOP_CONTROLLER = 30;   // 直通回路控制器
+  //   LOG_TYPE_HANGING_FURNACE        = 31;   // 壁挂炉
+  //   LOG_TYPE_SENSOR_SUN_RADIATION   = 32;   // 太阳辐射传感器
+  //   LOG_TYPE_HOT_WATER_LOOP         = 33;   // 生活热水回路
+  //   LOG_TYPE_WIRELESS_GATEWAY       = 34;   // 无线网关
+  //   LOG_TYPE_INDEPENDENT_WIND_PLATE = 35;   // 独立风盘
+  //   LOG_TYPE_BLOWER_IN              = 36;   // 补风机/送风机
+  //   LOG_TYPE_BLOWER_OUT             = 37;   // 排风机
+  //   LOG_TYPE_DIFF_PRESSURE_SENSOR   = 38;   // 压差传感器
+  //   LOG_TYPE_WATER_QUALITY_SENSOR   = 39;   // 水质量传感器
+  //   LOG_TYPE_WATER_FLOW_METER       = 40;   // 水流量计量表
+  //   LOG_TYPE_BLOWER_LOOP            = 41;   // 循环风机
+  //   LOG_TYPE_LIGHT                  = 42;   // 灯
+  //   LOG_TYPE_NETWORK_HUB_485        = 43;   // 485网络集线器
+  //   LOG_TYPE_CURTAIN                = 44;   // 窗帘
+  //   LOG_TYPE_CONSTANT_LIGHT_SENSOR  = 45;   // 恒光传感器
+  //   LOG_TYPE_ILLUMINANCE            = 46;   // 光照度传感器
+  //   LOG_TYPE_FLOW_SENSOR            = 47;   // 流量传感器
+  //   LOG_TYPE_WATER_VALVE            = 48;   // 补水阀
+  //   LOG_TYPE_WINDOW_OPENER          = 51;   // 推窗器
+  //   LOG_TYPE_ON_OFF_SENSOR          = 52;   // 通断传感器
+  //   LOG_TYPE_UNIFIEDCTRL            = 1000; // 统一控制器
+  // }
+  int64                   operate_time   = 3; // 操作时间
+  string                  user_id        = 4; // 操作用户ID
+  repeated OperateContent content        = 5; // 操作内容
+  int32                   operate_device = 6; // 操作设备
+  string                  distributor_id = 7; // 经销商ID
+}
+
+message GetOperateLogsRequest {
+  shared.v1.PageOptions page_options    = 1;
+  string                project_id      = 2;
+  int32                 log_type        = 3;
+  string                user_id         = 4;
+  int64                 start_time      = 5; // 操作时间起，unix 秒，0 表示不限
+  int64                 end_time        = 6; // 操作时间止，unix 秒，0 表示不限
+  string                distributor_id  = 7; // 按经销商过滤，空不过滤（经销商用户只能查询自己权限内的数据）
+  repeated string       distributor_ids = 8; // 由 ctrl 服务按用户权限填充（经销商 + 子经销商），前端无需传
+}
+message GetOperateLogsResponse {
+  repeated OperateLogEntity entities = 1;
+  int64                     total    = 2;
+}
+
+message PutScreenCtrlOpLogResponse {
+  string id = 1; // 服务端生成的日志记录ID
+}
+
+message OperateLogEntity {
+  string   id                                            = 1;
+  string   created_at                                    = 2;
+  string   updated_at                                    = 3;
+  string   creator                                       = 4;
+  string   updater                                       = 5;
+  string   project_id                                    = 6;  // 项目ID
+  int32    log_type                                      = 7;  // 日志类型
+  int64    operate_time                                  = 8;  // 操作时间
+  string   user_id                                       = 9;  // 操作用户ID
+  string   user_name                                     = 10; // 操作用户名称
+  repeated ScreenCtrlOpLog.OperateContent content        = 11; // 操作内容
+  int32                                   operate_device = 12; // 操作设备
+  string                                  distributor_id = 13; // 经销商ID
 }

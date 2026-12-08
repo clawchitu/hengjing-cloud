@@ -7,6 +7,7 @@ import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '@/api/gen/ctrl200_pb.
 import type { ScreenState } from '@/api/screenPreflight'
 import { createUnifiedBatch, summarizeRooms, unifiedAppCode, type BatchProject, type BatchSender, type UnifiedSnapshot } from '../batch'
 import { echoMismatches } from '../rules'
+import { KEEP_FRESH, sd } from '@/api/__tests__/setDataFixtures'
 
 const P = (id: string, code: string, extra: Partial<BatchProject> = {}): BatchProject => ({ id, code, name: '项目' + code, programCode: 1, online: true, ...extra })
 
@@ -35,26 +36,26 @@ const gated = () => { let release!: () => void; const gate = new Promise<void>((
 
 describe('summarizeRooms（ctrl 200 → 回读快照）', () => {
   it('全部房间一致才给值；65536 / -1 视为没读到；不一致为 null', () => {
-    expect(summarizeRooms([{ switch: 1, setTemp: 25.5 }, { switch: 1, setTemp: 25.5 }])).toEqual({ rooms: 2, roomSwitch: 1, roomTemp: 25.5, perRoom: { roomSwitch: [1, 1], roomTemp: [25.5, 25.5] } })
-    expect(summarizeRooms([{ switch: 1, setTemp: 25.5 }, { switch: 0, setTemp: 26 }])).toEqual({ rooms: 2, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [1, 0], roomTemp: [25.5, 26] } })
-    expect(summarizeRooms([{ switch: 65536, setTemp: 65536 }])).toEqual({ rooms: 1, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [null], roomTemp: [null] } })
+    expect(summarizeRooms([{ switch: 1, setTemp: sd(25.5) }, { switch: 1, setTemp: sd(25.5) }])).toEqual({ rooms: 2, roomSwitch: 1, roomTemp: 25.5, perRoom: { roomSwitch: [1, 1], roomTemp: [25.5, 25.5] } })
+    expect(summarizeRooms([{ switch: 1, setTemp: sd(25.5) }, { switch: 0, setTemp: sd(26) }])).toEqual({ rooms: 2, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [1, 0], roomTemp: [25.5, 26] } })
+    expect(summarizeRooms([{ switch: 65536, setTemp: sd(65536) }])).toEqual({ rooms: 1, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [null], roomTemp: [null] } })
     expect(summarizeRooms([])).toEqual({ rooms: 0, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [], roomTemp: [] } })
   })
 
   it('房间开关未上报（后端 11/25 答复第 1 条）：开关读数一律 null（核对时无法核对），温度照常；-100 无效、0 有效', () => {
-    const s = summarizeRooms([{ switch: 0, setTemp: 26 }, { switch: 1, setTemp: 26 }], { switchReported: false })
+    const s = summarizeRooms([{ switch: 0, setTemp: sd(26) }, { switch: 1, setTemp: sd(26) }], { switchReported: false })
     expect(s).toEqual({ rooms: 2, roomSwitch: null, roomTemp: 26, switchUnreported: true, perRoom: { roomSwitch: [null, null], roomTemp: [26, 26] } })
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1 }, s).map((m) => m.kind)).toEqual(['missing'])
-    expect(summarizeRooms([{ switch: 0, setTemp: -100 }], { switchReported: true })).toMatchObject({ roomSwitch: 0, roomTemp: null })
+    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }, s).map((m) => m.kind)).toEqual(['missing'])
+    expect(summarizeRooms([{ switch: 0, setTemp: sd(-100) }], { switchReported: true })).toMatchObject({ roomSwitch: 0, roomTemp: null })
     // 开关可信时，开关读数不是 0 / 1 按没回报：203 核对记无法核对，不判未变化
-    const odd = summarizeRooms([{ switch: 2, setTemp: 26 }, { switch: 1, setTemp: 26 }], { switchReported: true })
+    const odd = summarizeRooms([{ switch: 2, setTemp: sd(26) }, { switch: 1, setTemp: sd(26) }], { switchReported: true })
     expect(odd.perRoom?.roomSwitch).toEqual([null, 1])
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 0, roomTemp: -1 }, { roomSwitch: null, perRoom: { roomSwitch: [null] } }).map((m) => m.kind)).toEqual(['missing'])
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1 }, odd).map((m) => m.kind)).toEqual(['missing'])
+    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 0, roomTemp: -1, ...KEEP_FRESH }, { roomSwitch: null, perRoom: { roomSwitch: [null] } }).map((m) => m.kind)).toEqual(['missing'])
+    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }, odd).map((m) => m.kind)).toEqual(['missing'])
   })
 
   it('逐房间温度保留原始读数核对（不先四舍五入）：24.494 与 24.5 差 0.006 算一致', async () => {
-    const s = summarizeRooms([{ switch: 1, setTemp: 24.494 }])
+    const s = summarizeRooms([{ switch: 1, setTemp: sd(24.494) }])
     expect(s.perRoom?.roomTemp).toEqual([24.494])
     expect(s.roomTemp).toBe(24.49)
     const { batch } = setup([P('a', '1')], { reads: { a: [{ rooms: 1, roomSwitch: 1, roomTemp: 26 }, s] } })
@@ -71,7 +72,7 @@ describe('summarizeRooms（ctrl 200 → 回读快照）', () => {
   })
 
   it('is_connected=false 的房间不参与核对，记 offline；系统开关 / 运行模式不给键', () => {
-    const s = summarizeRooms([{ switch: 0, setTemp: 21.5, isConnected: false }, { switch: 1, setTemp: 24.5, isConnected: true }])
+    const s = summarizeRooms([{ switch: 0, setTemp: sd(21.5), isConnected: false }, { switch: 1, setTemp: sd(24.5), isConnected: true }])
     expect(s).toEqual({ rooms: 2, roomSwitch: 1, roomTemp: 24.5, offline: 1, perRoom: { roomSwitch: [1], roomTemp: [24.5] } })
     expect('systemSwitch' in s || 'systemMode' in s).toBe(false)
   })
@@ -137,7 +138,7 @@ describe('start：逐个下发，三种结果，不重试', () => {
     expect(send).toHaveBeenCalledTimes(2)
     expect(send.mock.calls[0][0]).toBe(a)
     expect(send.mock.calls[1][0]).toBe(b)
-    expect(send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1 })
+    expect(send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })
     expect(readBack.mock.calls.map((c) => c[0])).toEqual(['a', 'a', 'b', 'b'])
     expect(done.phase).toBe('done')
     expect(done.rows.map((r) => r.status)).toEqual(['success', 'success'])
@@ -157,7 +158,7 @@ describe('start：逐个下发，三种结果，不重试', () => {
     const { batch, send } = setup([P('a', '240829001')])
     expect(batch.prepare(['a'], { systemMode: 0 as never, roomSwitch: 1 }).phase).toBe('confirming')
     await batch.start()
-    expect(send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 })
+    expect(send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })
   })
 
   it('控制屏拒绝 → 失败，只发一次，不重试；下一个项目照常', async () => {

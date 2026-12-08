@@ -30,6 +30,8 @@ import { __resetSessionViewForTests } from '../data/session'
 import { __resetFreshAirForTests, FRESH_ROUTES, TEXT_DEVICE_OFF, TEXT_STALE, TEXT_WRITE_FORBIDDEN, TEXT_WRITE_OFF } from '../features/freshAir'
 import { __resetWritesForTests } from '../features/thermostat/writes'
 import FreshAir from './FreshAir'
+import { flat210 } from '../api/__tests__/setDataFixtures'
+import { R210_260911001_OLD } from '../features/freshAir/__tests__/fixtures'
 
 beforeAll(() => {
   const proto = Element.prototype as unknown as Record<string, unknown>
@@ -85,7 +87,7 @@ function backend(routes: Record<string, Handler> = {}, opts: { perms?: string[] 
     '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '科希家研发苏州main' }] }),
     '/auth/invalidate': () => json({}),
     [R202]: () => json({ body: encodeMessage(pb.FreshDehumidifierGetReplySchema, { data: units }) }),
-    [R210]: () => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, r210) }),
+    [R210]: () => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, flat210(r210)) }),
     [R204]: ok204,
     ...routes,
   })
@@ -287,7 +289,7 @@ describe('草稿生命周期', () => {
 describe('210 读取失败时保留草稿', () => {
   /** 210 按 fail 回 500（有旧读数 = staleError） */
   let fail = false
-  const flaky: Handler = () => (fail ? json({ code: 13, message: 'x' }, 500) : json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, r210) }))
+  const flaky: Handler = () => (fail ? json({ code: 13, message: 'x' }, 500) : json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, flat210(r210)) }))
   beforeEach(() => { fail = false })
 
   it('一次读取失败：草稿保留、下发禁用并写明原因、不提示清除；恢复后草稿仍在，可下发', async () => {
@@ -411,7 +413,7 @@ describe('210 读取失败时保留草稿', () => {
     let mode: 'ok' | 'fail' = 'ok'
     let n503 = 0
     const hung: (() => void)[] = []
-    const ok210 = () => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, r210) })
+    const ok210 = () => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, flat210(r210)) })
     backend({
       [R210]: () => {
         if (mode === 'ok') return ok210()
@@ -490,6 +492,8 @@ describe('预检（确认后新读 202 + 210）', () => {
   for (const [what, start, change] of [
     ['control_type = -1 时露点 13 → 14', { controlType: -1, dewPoint: 13, humiditySet: 55 }, { dewPoint: 14 }],
     ['control_type = -1 时湿度 55 → 56', { controlType: -1, dewPoint: 13, humiditySet: 55 }, { humiditySet: 56 }],
+    ['没改的露点从 0 变成整个缺失', { dewPoint: 0 }, { dewPoint: undefined }],
+    ['只有露点的可设范围变了', { dewPoint: { value: 13, min: 8, max: 16 } }, { dewPoint: { value: 13, min: 8, max: 12 } }],
     ['湿度在两个不同的无效值之间变化（65536 → -100）', { humiditySet: 65536 }, { humiditySet: -100 }],
     ['露点设定值的小数差异（13 → 13.004，取整到 0.01 时相同）', { controlType: 0, dewPoint: 13 }, { dewPoint: 13.004 }],
   ] as const) {
@@ -505,6 +509,17 @@ describe('预检（确认后新读 202 + 210）', () => {
       expect(lockOf(P12 as never)).toBeNull()
     })
   }
+
+  it('预检读到旧格式的 210（dew_point 是 float）：按读取失败，不下发、放锁', async () => {
+    let old = false
+    const be = backend({ [R210]: () => json({ body: old ? R210_260911001_OLD : encodeMessage(pb.RunningCtrlGetReplySchema, flat210(r210)) }) })
+    await draftWindAndSend()
+    old = true
+    await confirmOk()
+    await waitFor(() => expect(toasts()).toContain('未下发'))
+    expect(writes(be)).toHaveLength(0)
+    expect(lockOf(P12 as never)).toBeNull()
+  })
 
   it('确认后、预检读取期间离开页面：不下发、放锁，不向别处提示', async () => {
     let gate = () => {}
@@ -584,7 +599,7 @@ describe('下发结果四态（只比对改动字段）', () => {
   it('回读失败（210 500）：结果未知，锁保持', async () => {
     fakeClock()
     let n = 0
-    const be = backend({ [R210]: () => (++n > 2 ? json({ code: 13, message: 'x' }, 500) : json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, r210) })) })
+    const be = backend({ [R210]: () => (++n > 2 ? json({ code: 13, message: 'x' }, 500) : json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, flat210(r210)) })) })
     await draftWindAndSend()
     await confirmOk()
     await waitFor(() => expect(writes(be)).toHaveLength(1))

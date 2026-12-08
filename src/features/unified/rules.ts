@@ -174,7 +174,7 @@ export function changedFields(q: WriteQuery<203>): EchoField[] {
 }
 
 const FIELD_LABEL: Record<EchoField, string> = { systemSwitch: TEXT.systemSwitch, systemMode: TEXT.systemMode, roomSwitch: TEXT.roomSwitch, roomTemp: TEXT.roomTemp }
-const NONE: WriteQuery<203> = { systemSwitch: UNCHANGED, systemMode: MODE_UNCHANGED, roomSwitch: UNCHANGED, roomTemp: UNCHANGED }
+const NONE: WriteQuery<203> = buildUnifiedCtrlSet()
 const valid = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v)
 
 /**

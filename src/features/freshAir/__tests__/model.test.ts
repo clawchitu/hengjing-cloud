@@ -5,6 +5,7 @@ import { ApiError } from '@/api/errors'
 import { BLOCK_204_CONTROL_TYPE, BLOCK_204_NOT_SETTABLE, FIELDS_204, settable204 } from '@/api/writeLockVerify'
 import { fieldBlock, fieldOf, SettingsMismatch, TEXT_CT_INVALID, TEXT_FIELD_INVALID, toSettingsView, toUnitViews, type Raw202, type Raw210 } from '../model'
 import { ID_240829001, ID_260911001, R202_240829001, R202_260911001, R210_240829001, R210_260911001 } from './fixtures'
+import { flat210 } from '@/api/__tests__/setDataFixtures'
 
 const d202 = (b64: string) => decodeReply(pb.FreshDehumidifierGetReplySchema, b64) as Raw202
 const d210 = (b64: string) => decodeReply(pb.RunningCtrlGetReplySchema, b64) as Raw210
@@ -72,30 +73,30 @@ describe('210 真实回包解码 → SettingsView（三类标注）', () => {
     expect(fieldOf('switch', undefined)).toEqual({ state: 'settable', value: 0 })
   })
   it('control_type 1 露点控制、can_change 为真', () => {
-    const v = toSettingsView({ id: 3, controlType: 1, dewPoint: 12.5, humiditySet: 50, windSpeed: 1, switch: 1, canChange: true }, 3)
+    const v = toSettingsView(flat210({ id: 3, controlType: 1, dewPoint: 12.5, humiditySet: 50, windSpeed: 1, switch: 1, canChange: true }), 3)
     expect(v.fields.controlType).toEqual({ state: 'settable', value: 1 })
     expect(v.canChange).toBe(true)
     for (const f of FIELDS_204) expect(fieldBlock(v, f)).toBeNull()
   })
   it('control_type = -1：只禁用控制类型、露点、湿度；风速、开关照常可设（后端答复第 5 条）', () => {
-    const v = toSettingsView({ id: 3, controlType: -1, dewPoint: 12, humiditySet: 50, windSpeed: 1, switch: 1 }, 3)
+    const v = toSettingsView(flat210({ id: 3, controlType: -1, dewPoint: 12, humiditySet: 50, windSpeed: 1, switch: 1 }), 3)
     expect(v.fields).toMatchObject({ controlType: { state: 'unsettable' }, dewPoint: { state: 'unsettable' }, humiditySet: { state: 'unsettable' }, windSpeed: { state: 'settable', value: 1 }, switch: { state: 'settable', value: 1 } })
     expect(fieldBlock(v, 'controlType')).toBe(BLOCK_204_NOT_SETTABLE)
     expect(fieldBlock(v, 'dewPoint')).toBe(BLOCK_204_CONTROL_TYPE)
     expect(fieldBlock(v, 'humiditySet')).toBe(BLOCK_204_CONTROL_TYPE)
     expect(fieldBlock(v, 'windSpeed')).toBeNull()
     expect(fieldBlock(v, 'switch')).toBeNull()
-    expect(settable204({ id: 3, controlType: -1, dewPoint: 12, humiditySet: 50, windSpeed: 1, switch: 1 })).toMatchObject({ windSpeed: null, switch: null })
+    expect(settable204(flat210({ id: 3, controlType: -1, dewPoint: 12, humiditySet: 50, windSpeed: 1, switch: 1 }))).toMatchObject({ windSpeed: null, switch: null })
   })
   it('control_type = -1 时，露点 / 湿度本身是无效读数的保留 invalid', () => {
-    const v = toSettingsView({ id: 3, controlType: -1, dewPoint: -100, humiditySet: 65536 }, 3)
+    const v = toSettingsView(flat210({ id: 3, controlType: -1, dewPoint: -100, humiditySet: 65536 }), 3)
     expect([v.fields.dewPoint.state, v.fields.humiditySet.state]).toEqual(['invalid', 'invalid'])
-    const w = toSettingsView({ id: 3, controlType: -1, dewPoint: -100, humiditySet: 40 }, 3)
+    const w = toSettingsView(flat210({ id: 3, controlType: -1, dewPoint: -100, humiditySet: 40 }), 3)
     expect([w.fields.dewPoint.state, w.fields.humiditySet.state]).toEqual(['invalid', 'unsettable'])
     expect(fieldBlock(w, 'dewPoint')).toBe(BLOCK_204_CONTROL_TYPE)
   })
   it('control_type 无效（-100）：控制类型、露点、湿度禁用；风速、开关照常', () => {
-    const v = toSettingsView({ id: 3, controlType: -100, dewPoint: 12, humiditySet: 50, windSpeed: 2, switch: 0 }, 3)
+    const v = toSettingsView(flat210({ id: 3, controlType: -100, dewPoint: 12, humiditySet: 50, windSpeed: 2, switch: 0 }), 3)
     expect(v.fields.controlType.state).toBe('invalid')
     expect([v.fields.dewPoint.state, v.fields.humiditySet.state]).toEqual(['unsettable', 'unsettable'])
     expect(fieldBlock(v, 'controlType')).toBe(TEXT_FIELD_INVALID)
@@ -106,8 +107,8 @@ describe('210 真实回包解码 → SettingsView（三类标注）', () => {
   it('标注与 settable204 一致：读数有效时，不可设置 ⇔ settable204 给出原因', () => {
     const cases: Raw210[] = [
       d210(R210_260911001),
-      { id: 3, controlType: -1, dewPoint: 1, humiditySet: 2, windSpeed: -1, switch: 0 },
-      { id: 3, controlType: 1, dewPoint: -1, humiditySet: 40, windSpeed: 0, switch: -1 },
+      flat210({ id: 3, controlType: -1, dewPoint: 1, humiditySet: 2, windSpeed: -1, switch: 0 }),
+      flat210({ id: 3, controlType: 1, dewPoint: -1, humiditySet: 40, windSpeed: 0, switch: -1 }),
     ]
     for (const raw of cases) {
       const v = toSettingsView(raw, 3 === raw.id ? 3 : ID_260911001)
@@ -116,7 +117,7 @@ describe('210 真实回包解码 → SettingsView（三类标注）', () => {
     }
   })
   it('已知差异：-100 / 65536 这里记 invalid 并禁用（更严），settable204 不因此禁用（规则草稿 4.1 已写明）', () => {
-    const raw = { id: 3, controlType: 1, dewPoint: 65536, humiditySet: -100 }
+    const raw = flat210({ id: 3, controlType: 1, dewPoint: 65536, humiditySet: -100 })
     const v = toSettingsView(raw, 3)
     expect([v.fields.dewPoint.state, v.fields.humiditySet.state]).toEqual(['invalid', 'invalid'])
     expect(fieldBlock(v, 'dewPoint')).not.toBeNull()

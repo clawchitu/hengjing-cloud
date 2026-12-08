@@ -12,6 +12,7 @@ import { clearTokens, writeTokens } from '@/api/tokens'
 import { __resetWriteLockForTests } from '@/api/writeLock'
 import { fakeBackend, json } from '@/api/__tests__/helpers'
 import { createUnifiedBatch, defaultBatchSender, type BatchProject } from '../batch'
+import { KEEP_FRESH } from '@/api/__tests__/setDataFixtures'
 
 const P: BatchProject = { id: '66cfd7959fb60d63c917fd0a', code: '240829001', name: '项目240829001', programCode: 1, online: true }
 
@@ -43,7 +44,7 @@ describe('统一控制真实下发链路（defaultBatchSender + 假后端）', (
     const body = calls[0].body as { project_ids: string[]; body: string }
     expect(Object.keys(body).sort()).toEqual(['body', 'project_ids'])
     expect(body.project_ids).toEqual([P.id])
-    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: 0, systemMode: 0, roomSwitch: -1, roomTemp: -1 })
+    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: 0, systemMode: 0, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })
     // 记录按这次的 batch_id 查
     expect(be.callsTo('/ctrl/unified-ctrls-records')[0].body).toEqual({ batch_id: 'B1' })
     // 系统开关没有回读：记录成功也只到「无法核对」，不报已生效

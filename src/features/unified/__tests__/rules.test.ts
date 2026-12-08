@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '@/api/gen/ctrl200_pb.js'
 import { DEFAULT_TEMP_RANGE, MODE_OPTIONS, TEMP_MAX, TEMP_MIN, TEMP_STEP, TEXT } from '../constants'
 import { changedFields, isStoredQuery203, checkTemp, clampTemp, describeQuery, echoMismatches, echoVerdict, resolveTempRange, tempAvailability, validateUnified, type UnifiedContext } from '../rules'
+import { KEEP_FRESH } from '@/api/__tests__/setDataFixtures'
 
 const ctx = (p: Partial<UnifiedContext> = {}): UnifiedContext => ({ projectId: 'p-0000000000000001', projectCode: '240829001', projectName: '测试项目0829', appCode: 1, online: true, ...p })
 
@@ -27,10 +28,10 @@ describe('app_code 规则', () => {
   it.each([12, 8])('app %s：带温度的下发被拒，开关和模式照常可下发', (appCode) => {
     expect(validateUnified({ roomTemp: 24 }, ctx({ appCode }))).toMatchObject({ ok: false, errors: [TEXT.tempDisabledByApp] })
     const v = validateUnified({ roomSwitch: 1, systemSwitch: 0, systemMode: Mode.OPERATION_MODE_AUTO }, ctx({ appCode }))
-    expect(v).toEqual({ ok: true, query: { systemSwitch: 0, systemMode: 100, roomSwitch: 1, roomTemp: -1 } })
+    expect(v).toEqual({ ok: true, query: { systemSwitch: 0, systemMode: 100, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH } })
   })
   it('app 1：温度可下发', () => {
-    expect(validateUnified({ roomTemp: 24.5 }, ctx())).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: 24.5 } })
+    expect(validateUnified({ roomTemp: 24.5 }, ctx())).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: 24.5, ...KEEP_FRESH } })
   })
 })
 
@@ -69,9 +70,9 @@ describe('离线拦截', () => {
 
 describe('-1 填充', () => {
   it('不改的字段一律 -1，模式不改为 0', () => {
-    expect(validateUnified({ systemSwitch: 1 }, ctx())).toEqual({ ok: true, query: { systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1 } })
-    expect(validateUnified({ roomSwitch: 0 }, ctx())).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 0, roomTemp: -1 } })
-    expect(validateUnified({ systemMode: Mode.OPERATION_MODE_SUMMER }, ctx())).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: 2, roomSwitch: -1, roomTemp: -1 } })
+    expect(validateUnified({ systemSwitch: 1 }, ctx())).toEqual({ ok: true, query: { systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH } })
+    expect(validateUnified({ roomSwitch: 0 }, ctx())).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 0, roomTemp: -1, ...KEEP_FRESH } })
+    expect(validateUnified({ systemMode: Mode.OPERATION_MODE_SUMMER }, ctx())).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: 2, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH } })
   })
   it('显式 undefined 也算不变', () => {
     expect(validateUnified({ systemSwitch: undefined, roomTemp: undefined, roomSwitch: 1 }, ctx())).toMatchObject({ ok: true, query: { systemSwitch: -1, roomTemp: -1 } })
@@ -96,7 +97,7 @@ describe('其他校验', () => {
     expect(MODE_UNCHANGED).toBe(0)
     expect(validateUnified({ systemMode: -1 as Mode }, ctx())).toMatchObject({ ok: false, errors: [TEXT.badMode] })
     expect(validateUnified({ systemMode: -1 as Mode, roomSwitch: 1 }, ctx())).toMatchObject({ ok: false, errors: [TEXT.badMode] })
-    expect(validateUnified({ systemMode: 0 as Mode, roomSwitch: 1 }, ctx())).toMatchObject({ ok: true, query: { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 } })
+    expect(validateUnified({ systemMode: 0 as Mode, roomSwitch: 1 }, ctx())).toMatchObject({ ok: true, query: { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH } })
     expect(validateUnified({ systemMode: MODE_UNCHANGED }, ctx())).toMatchObject({ ok: false, errors: [TEXT.noChanges] })
     expect(validateUnified({ systemMode: MODE_UNCHANGED as Mode, roomSwitch: 1 }, ctx())).toMatchObject({ ok: true, query: { systemMode: MODE_UNCHANGED, roomSwitch: 1 } })
   })
@@ -104,11 +105,11 @@ describe('其他校验', () => {
     expect(validateUnified({ roomSwitch: 0, roomTemp: 24 }, ctx())).toMatchObject({ ok: true, query: { roomSwitch: 0, roomTemp: 24, systemSwitch: -1 } })
   })
   it('describeQuery 只列有改动的项', () => {
-    expect(describeQuery({ systemSwitch: -1, systemMode: 100, roomSwitch: 0, roomTemp: -1 })).toEqual([
+    expect(describeQuery({ systemSwitch: -1, systemMode: 100, roomSwitch: 0, roomTemp: -1, ...KEEP_FRESH })).toEqual([
       { label: TEXT.systemMode, value: '自动' },
       { label: TEXT.roomSwitch, value: TEXT.off },
     ])
-    expect(describeQuery({ systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: 25.5 })).toEqual([
+    expect(describeQuery({ systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: 25.5, ...KEEP_FRESH })).toEqual([
       { label: TEXT.systemSwitch, value: TEXT.on },
       { label: TEXT.roomTemp, value: '25.5°C' },
     ])
@@ -116,7 +117,7 @@ describe('其他校验', () => {
 })
 
 describe('echoMismatches（逐字段核对）', () => {
-  const q = { systemSwitch: 1, systemMode: 100, roomSwitch: -1, roomTemp: 24.5 }
+  const q = { systemSwitch: 1, systemMode: 100, roomSwitch: -1, roomTemp: 24.5, ...KEEP_FRESH }
   it('只核对下发了的字段，一致时为空', () => {
     expect(echoMismatches(q, { systemSwitch: 1, systemMode: 100, roomSwitch: 0, roomTemp: 24.500001 })).toEqual([])
   })
@@ -128,13 +129,13 @@ describe('echoMismatches（逐字段核对）', () => {
     ])
   })
   it('不给键 = 回读接口读不到（未核对 unreadable）；给 null = 设备没回报（missing）', () => {
-    expect(echoMismatches({ systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1 }, { roomSwitch: null })).toEqual([
+    expect(echoMismatches({ systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }, { roomSwitch: null })).toEqual([
       { field: 'systemSwitch', kind: 'unreadable', message: TEXT.echoUnreadable(TEXT.systemSwitch) },
       { field: 'roomSwitch', kind: 'missing', message: TEXT.echoMissing(TEXT.roomSwitch) },
     ])
   })
   it('逐房间核对：有读到不一致 → differ（标出几个房间）；有房间没回报 → 另记 missing；全部一致 → 空', () => {
-    const q2 = { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1 }
+    const q2 = { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }
     expect(echoMismatches(q2, { roomSwitch: null, perRoom: { roomSwitch: [1, 0, null] } })).toEqual([
       { field: 'roomSwitch', kind: 'differ', message: TEXT.echoDiffer(TEXT.roomSwitch, TEXT.on, TEXT.off) + TEXT.echoPart(3, 1) },
       { field: 'roomSwitch', kind: 'missing', message: TEXT.echoMissing(TEXT.roomSwitch) },
@@ -161,10 +162,10 @@ describe('echoMismatches（逐字段核对）', () => {
     expect(echoMismatches(q, null).map((m) => [m.field, m.kind])).toEqual([['systemSwitch', 'missing'], ['systemMode', 'missing'], ['roomTemp', 'missing']])
   })
   it('开关回读到异常值时显示原始数字', () => {
-    expect(echoMismatches({ systemSwitch: 0, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1 }, { systemSwitch: 2 })[0].message).toBe(TEXT.echoDiffer(TEXT.systemSwitch, TEXT.off, '2'))
+    expect(echoMismatches({ systemSwitch: 0, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH }, { systemSwitch: 2 })[0].message).toBe(TEXT.echoDiffer(TEXT.systemSwitch, TEXT.off, '2'))
   })
   it('全是不变时不核对任何字段；changedFields 只列改了的', () => {
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1 }, {})).toEqual([])
+    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH }, {})).toEqual([])
     expect(changedFields(q)).toEqual(['systemSwitch', 'systemMode', 'roomTemp'])
   })
 })

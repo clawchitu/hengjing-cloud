@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { encodeMessage } from '../api/ctrl'
 import * as pb from '../api/gen/ctrl200_pb.js'
 import { fakeBackend, json } from '../api/__tests__/helpers'
+import { flat200 } from '../api/__tests__/setDataFixtures'
 
 beforeAll(() => {
   const proto = Element.prototype as unknown as Record<string, unknown>
@@ -21,7 +22,7 @@ const jwt = (sub: string) => `h.${btoa(JSON.stringify({ sub, n: 1 }))}.s`
 const P1 = { id: '66cfd7959fb60d63c917fd0a', code: '240829001', name: '测试项目0829', app_code: '1', app_name: '通用版', online: true, control_screen_id: 'SCREEN-T' }
 const ENDS = [{ optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 }]
 const ROOM = { id: 406658286, name: '客厅', temperature: 25.8, humidity: 51, dewPoint: 14.9, setTemp: 25.5, windSpeed: 3, eco: 0, switch: 1, mode: 0, isConnected: true, endModes: ENDS }
-const reply200 = (rooms: object[]) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms }) })
+const reply200 = (rooms: object[]) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms.map(flat200) }) })
 const KEY = 'screen:SCREEN-T'
 
 /** 写一条「刷新前」留下的锁记录，然后重新加载应用模块并挂载温控页（等同刷新） */

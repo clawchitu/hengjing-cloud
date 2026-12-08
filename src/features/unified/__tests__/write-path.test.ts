@@ -12,6 +12,7 @@ import { fakeBackend, json } from '@/api/__tests__/helpers'
 import { createUnifiedController, defaultSender } from '../machine'
 import { bindUnifiedControl } from '../hooks'
 import type { UnifiedContext } from '../rules'
+import { KEEP_FRESH } from '@/api/__tests__/setDataFixtures'
 
 // S6a 之后 projectId 是后端实体 id、projectCode 是 240829001 这种 code：白名单按 code，请求体用 id
 const CTX: UnifiedContext = { projectId: '66cfd7959fb60d63c917fd0a', projectCode: '240829001', appCode: 1, online: true }
@@ -35,7 +36,7 @@ describe('默认下发经统一写入口', () => {
     const body = be.calls[0].body as { project_id: string; user_id: string; body: string }
     expect(be.calls[0].url).toBe('/api/ctrl/unified-ctrl-set')
     expect(body.project_id).toBe(CTX.projectId)
-    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: 25.5 })
+    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: 25.5, ...KEEP_FRESH })
   })
 
   it('写防护拦截（writeMode=off / code 不在名单 / 名单为空 / 名单里写的是 id）→ not-sent，没有任何请求', async () => {
@@ -67,7 +68,7 @@ describe('默认下发经统一写入口', () => {
     setConfig({ apiBase: '/api', apiEnv: 'test' })
     for (const projectCode of ['', undefined as unknown as string]) {
       const be = fakeBackend({ '/ctrl/unified-ctrl-set': ok })
-      await expect(defaultSender({ id: CTX.projectId, code: projectCode }, { systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1 })).rejects.toMatchObject({ kind: 'write_blocked' })
+      await expect(defaultSender({ id: CTX.projectId, code: projectCode }, { systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })).rejects.toMatchObject({ kind: 'write_blocked' })
       expect(be.calls).toHaveLength(0)
     }
   })
@@ -75,7 +76,7 @@ describe('默认下发经统一写入口', () => {
   it('生产环境默认拦截', async () => {
     setConfig({ apiBase: '/api', apiEnv: 'prod' })
     const be = fakeBackend({ '/ctrl/unified-ctrl-set': ok })
-    await expect(defaultSender({ id: CTX.projectId, code: CTX.projectCode }, { systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1 })).rejects.toMatchObject({ kind: 'write_blocked' })
+    await expect(defaultSender({ id: CTX.projectId, code: CTX.projectCode }, { systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })).rejects.toMatchObject({ kind: 'write_blocked' })
     expect(be.calls).toHaveLength(0)
   })
 
