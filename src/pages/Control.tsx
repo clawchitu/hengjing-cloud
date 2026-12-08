@@ -29,11 +29,11 @@ import { WRITE_RECHECK_TEXT } from '../api/http'
 import { jwtSub, readTokens } from '../api/tokens'
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '../api/gen/ctrl200_pb.js'
 import * as api from '../api'
-import { lockOf, lockVersion, OTHER_ACCOUNT_TEXT, subscribe as subscribeLock } from '../api/writeLock'
+import { lockOf, lockVersion, subscribe as subscribeLock } from '../api/writeLock'
 import { seqNames } from '@/lib/seqNames'
 import { RANGE_HINT } from '../data/constants'
 import {
-  clampTemp, fetchLatestBatch, LOCK_BUSY_TEXT, RECORD_EVERY_MS, lockTargetOf, MODE_OPTIONS, resolveTempRange, RESULT_LABEL, resultLabel, TEXT, tempAvailability, unifiedAppCode, useUnifiedBatch,
+  clampTemp, fetchLatestBatch, LOCK_BUSY_TEXT, otherAccountText, RECORD_EVERY_MS, lockTargetOf, MODE_OPTIONS, resolveTempRange, RESULT_LABEL, resultLabel, TEXT, tempAvailability, unifiedAppCode, useUnifiedBatch,
   type RecordResult, type RecordRow, type UnifiedDraft,
 } from '../features/unified'
 
@@ -97,9 +97,10 @@ export default function Control() {
   const operator = recordOperator(mock, user.username)
   /**
    * 本页面这次下发：by 是哪个账号发的（换了账号就不显示它，控制器里留着的是上一个账号的批次）；
-   * prev 是发出前「当前账号最近一批」的批次号（null = 当时没有记录；undefined = 当时没查到，不知道）
+   * prev 是发出前现查的「当前账号最近一批」的批次号（null = 当时没有记录；undefined = 当时没查到，不知道）；
+   * targets 是这次下发的项目 id
    */
-  const [sent, setSent] = useState<{ by: string; prev: string | null | undefined } | null>(null)
+  const [sent, setSent] = useState<{ by: string; prev: string | null | undefined; targets: readonly string[] } | null>(null)
   const sentBy = sent?.by ?? null
   useEffect(clearOldLastResults, [])
 
@@ -116,6 +117,8 @@ export default function Control() {
     // 真实模式只认存储里令牌的 sub（就是实际要用的令牌的账号）；解析不出 sub 一律不发（登录状态异常）
     getAccount: () => (mock ? user.username || null : jwtSub(readTokens()?.accessToken) || null),
   })
+  /** 点了确认、发出前现查最近一批的这一小段：也按「正在下发」显示 */
+  const [starting, setStarting] = useState(false)
   const busy = run.phase !== 'idle'
   const noReplyWait = run.phase === 'waiting' && run.batchId === null
   // 写锁：订阅锁的变化；不在下发中时，已选项目里有被占的（同一块屏上一条下发还没结束）就提示并置灰下发按钮
@@ -130,12 +133,14 @@ export default function Control() {
   })
   // 表里显示哪一批（不能把上一批的记录显示成这一次的）：
   // - 本页面这次下发已被受理（有批次号）：只显示这一批查到的记录，还没查到就空着，不回退到上一批
-  // - 这次下发没有应答：只有「最近一批」换成了发出前没有的新批次才显示（那就是这一次的），否则空着
+  // - 这次下发没有应答：只有「最近一批」换成了发出前（确认后现查）没有的新批次、而且它的项目都在这次下发的项目里才显示，否则空着
+  //   （同账号在别处发的另一批：项目对不上就不显示；发出前现查过，更早的批次不会被当成新的）
   // - 其他（没发过、没发出、被拒、换了账号）：显示当前账号最近的一批
   const own = sent !== null && sent.by === operator
   const accepted = own && run.batchId !== null
   const noReply = own && run.batchId === null && run.notice === TEXT.noReply
-  const appeared = latest.data && sent?.prev !== undefined && latest.data.batchId !== sent.prev ? latest.data.rows : null
+  const appeared = latest.data && sent && sent.prev !== undefined && latest.data.batchId !== sent.prev
+    && latest.data.rows.length > 0 && latest.data.rows.every((r) => sent.targets.includes(r.projectId)) ? latest.data.rows : null
   const rows: RecordRow[] | null = accepted ? run.rows ?? [] : noReply ? appeared ?? [] : latest.data?.rows ?? null
   /** 这次下发自己的结果还没有记录可显示（空表的说法不同） */
   const ownEmpty = (accepted || noReply) && rows !== null && rows.length === 0
@@ -151,9 +156,9 @@ export default function Control() {
   const pickedP = picked.map((id) => projects.find((p) => p.id === id)!).filter(Boolean)
   const shownP = expand ? ps : ps.slice(0, 7)
   const locks = busy ? [] : pickedP.map((p) => ({ p, l: lockOf(lockTargetOf(p)) })).filter((x) => x.l)
-  // 别的账号占着的锁：只用 OTHER_ACCOUNT_TEXT，不带锁里的任何信息
+  // 别的账号占着的锁：只用泛化的一句（otherAccountText），不带锁里的任何信息
   const lockNote = !locks.length ? null
-    : locks.some((x) => x.l!.owner === 'other-account') ? OTHER_ACCOUNT_TEXT
+    : locks.some((x) => x.l!.owner === 'other-account') ? otherAccountText(locks.find((x) => x.l!.owner === 'other-account')!.l!)
     : `${LOCK_BUSY_TEXT}（${locks.map((x) => x.p.name).join('、')}），请稍后再下发`
 
   // 温度设定：按 app_code（同组相同；已选项目优先，没选时看组内项目）。12 和缺失不可用，其他都可用（8 按 1，后端 12/8）（黑名单，capabilities.ts）
@@ -167,7 +172,7 @@ export default function Control() {
   const tempDisabled = tempOff || busy
   const setT = (v: number) => setTemp(clampTemp(v, range))
 
-  const sending = run.phase === 'sending' || run.phase === 'waiting'
+  const sending = starting || run.phase === 'sending' || run.phase === 'waiting'
   const draft: UnifiedDraft = {
     systemSwitch: power === '开启' ? 1 : power === '关闭' ? 0 : undefined,
     systemMode: mode === MODE_UNCHANGED ? undefined : mode,
@@ -191,9 +196,13 @@ export default function Control() {
       okText: TEXT.confirmOk, danger: true,
     })
     if (!ok) { batch.cancel(); return }
-    // 发出前的最近一批：没有应答时靠它分辨「新出现的批次」和「上一批」
-    setSent({ by: operator, prev: latest.isSuccess && !latest.isFetching ? latest.data?.batchId ?? null : undefined })
-    const r = await batch.start()
+    // 发出前现查一次最近一批：没有应答时靠它分辨「新出现的批次」和「之前就有的」（缓存里的可能是很久以前查的）。查不到记「不知道」
+    setStarting(true)
+    const pre = operator ? await latest.refetch().catch(() => null) : null
+    setSent({ by: operator, prev: pre && pre.isSuccess && !pre.isRefetchError ? pre.data?.batchId ?? null : undefined, targets: s.targets.map((t) => t.id) })
+    const started = batch.start()
+    setStarting(false)
+    const r = await started
     if (r.kind === 'not-sent') return toast(`${TEXT.notSent}：${r.reason}`, true)
     if (r.kind === 'rejected') return toast(`${TEXT.failure}：${r.reason}`, true)
     // 没有应答：不知道后端收没收到，如实提示并刷新记录

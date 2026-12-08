@@ -16,9 +16,9 @@
 import { sendUnifiedCtrls, type WriteQuery } from '@/api/ctrl'
 import { isApiError } from '@/api/errors'
 import { outcomeOf } from '@/api/writeOutcome'
-import { acquire, claim, finishSent, isHolder, lockKeysOf, lockOf, markSent, OTHER_ACCOUNT_TEXT, release, settle, type LockToken } from '@/api/writeLock'
+import { acquire, claim, finishSent, isHolder, lockKeysOf, lockOf, markSent, release, settle, type LockToken } from '@/api/writeLock'
 import { TEXT } from './constants'
-import { LOCK_BUSY_TEXT, lockTargetOf } from './lock'
+import { LOCK_BUSY_TEXT, lockTargetOf, otherAccountText } from './lock'
 import { consoleLogger, makeEntry, type UnifiedLogger } from './log'
 import { fetchBatch, hasPending, RECORD_EVERY_MS, RECORD_FIRST_MS, RECORD_WINDOW_MS, type RecordQuery, type RecordRow } from './records'
 import { changedFields, describeQuery, validateUnified, type UnifiedContext, type UnifiedDraft } from './rules'
@@ -235,7 +235,7 @@ export function createUnifiedBatch(deps: BatchDeps) {
       const got = acquire(target, pr.name, tokens)
       if (!got.ok) {
         for (const t of tokens) release(t)
-        return notSent(got.busy.owner === 'other-account' ? OTHER_ACCOUNT_TEXT : `${LOCK_BUSY_TEXT}（${pr.name}）`, 'LOCK_BUSY')
+        return notSent(got.busy.owner === 'other-account' ? otherAccountText(got.busy) : `${LOCK_BUSY_TEXT}（${pr.name}）`, 'LOCK_BUSY')
       }
       tokens.push(got.token)
       for (const k of keys) mine.add(k)
@@ -320,7 +320,7 @@ export function createUnifiedBatch(deps: BatchDeps) {
         if (!p) { errs.push({ name: id, msg: TEXT.noProject }); continue }
         // 同一块屏上一条下发还没结束：整体不下发
         const busy = lockOf(lockTargetOf(p))
-        if (busy) { errs.push({ name: p.name, msg: busy.owner === 'other-account' ? OTHER_ACCOUNT_TEXT : LOCK_BUSY_TEXT }); continue }
+        if (busy) { errs.push({ name: p.name, msg: busy.owner === 'other-account' ? otherAccountText(busy) : LOCK_BUSY_TEXT }); continue }
         const v = validateUnified(draft, contextOf(p, mock))
         if (!v.ok) { for (const m of v.errors) errs.push({ name: p.name, msg: m }); log('blocked', { projectCodes: [p.code], codes: v.issues.map((i) => i.code) }); continue }
         // 一份指令发给全部项目：各项目组装出来的必须是同一份
@@ -355,7 +355,8 @@ export function createUnifiedBatch(deps: BatchDeps) {
       if (state.phase !== 'confirming' || !p) return Promise.resolve<StartResult>({ kind: 'not-sent', reason: TEXT.noProject })
       pending = null
       log('confirm', { projectCodes: state.targets.map((t) => t.code), fields: changedFields(p.query) })
-      emit({ phase: 'sending', notice: null })
+      // 上一批的批次号和记录不带进这一次（这次没发出、被拒时页面显示「最近一批」，不是控制器里留着的上一批）
+      emit({ phase: 'sending', notice: null, batchId: null, rows: null })
       running = run(p)
         // run 内部不该抛；万一抛了按没有应答处理（不能让用户以为没发而重复下发）
         .catch((): StartResult => ({ kind: 'no-reply' }))

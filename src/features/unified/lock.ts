@@ -8,13 +8,17 @@
 // - 统一控制自己不做回读核对（12/8 需求：结果只看后端的执行记录）：它只借这把锁做「同一块屏同时只允许一条在途」的互斥，
 //   发出后到这一批没有「等待中」（或 35 秒）为止，见 batch.ts；不登记核对数据、没有 203 核对器；锁落盘到 35 秒为止（互斥锁的前缀，刷新页面、别的标签页都还锁着）。
 import type { QueryClient } from '@tanstack/react-query'
-import { configureWriteLock, lockOf, parseStored, STORAGE_PREFIX, verify, type LockTarget } from '@/api/writeLock'
+import { configureWriteLock, lockOf, OTHER_ACCOUNT_TEXT, parseStored, STORAGE_PREFIX, verify, type LockTarget } from '@/api/writeLock'
 import { orgKeys } from '@/data/org/hooks'
 import { getSessionView } from '@/data/session'
 import type { Group, Project } from '@/data/org/types'
 
 /** 同一块控制屏（或 DTU、项目）上一条下发还没结束 */
 export const LOCK_BUSY_TEXT = '上一条下发还在处理中'
+/** 别的账号留下的、只作互斥的锁（批量下发等结果期间，刷新 / 换账号后恢复来的）：没有「结果」一说，只说有一条在进行，不带项目 */
+export const OTHER_BUSY_TEXT = '同一控制屏上有一条下发正在进行，请稍后再下发'
+/** 别的账号占着的锁该显示哪一句：已发出、不带核对的互斥锁用 OTHER_BUSY_TEXT；其余（201 / 204 / 206 待核对的）用 OTHER_ACCOUNT_TEXT。都不带锁里的信息 */
+export const otherAccountText = (l: { phase: string; verifiable: boolean }): string => (l.phase === 'sent' && !l.verifiable ? OTHER_BUSY_TEXT : OTHER_ACCOUNT_TEXT)
 
 /** 加锁目标：控制屏号、DTU 号、项目 id */
 export const lockTargetOf = (p: { id: string; controlScreenId?: string; dtuId?: string }): LockTarget => ({ id: p.id, controlScreenId: p.controlScreenId, dtuId: p.dtuId })

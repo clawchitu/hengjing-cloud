@@ -26,6 +26,7 @@ import { setCurrentUserId } from '../api/auth'
 import { __resetWriteLockForTests, acquire, claim, lockOf, markSent, MUTEX_PREFIX, OTHER_ACCOUNT_TEXT, STORAGE_PREFIX } from '../api/writeLock'
 import { TEXT } from '../features/unified/constants'
 import { RECORD_EVERY_MS, RECORD_FIRST_MS, RECORD_WINDOW_MS } from '../features/unified/records'
+import { OTHER_BUSY_TEXT } from '../features/unified/lock'
 import { KEEP_FRESH } from '../api/__tests__/setDataFixtures'
 
 beforeAll(() => {
@@ -620,6 +621,93 @@ describe('下发：一次请求带全部已选项目，结果照执行记录显�
       await waitFor(() => expect(resultRows()).toEqual([['测试项目0829', '成功', '2026-12-08 09:09:00']]))
     })
 
+    it('进页面后同账号在别处发了一批、本页再下发没有应答且后端没收到：不把别处那一批显示成这一次的（第 2 轮评审）', async () => {
+      fakeClock()
+      const be = backend({ '/ctrl/unified-ctrls-send': () => json({ code: 13, message: 'internal' }, 500) })
+      db = [OLD()]
+      const dlg = await prepare()
+      await oldShown()
+      // 别处发的一批：连项目都和这次一样（只靠项目分辨不出来），靠确认后现查的那一次分辨
+      db = [seedRec('B1', 'p1', { project_name: '别处发的一批', result: 2 }), OLD()]
+      await click(okIn(dlg))
+      await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+      await advance(RECORD_EVERY_MS + 100)
+      await advance(RECORD_EVERY_MS + 100)
+      expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1)
+      expect(card().textContent).not.toContain('别处发的一批')
+      expect(within(card()).getByText('暂无这次下发的执行记录')).toBeTruthy()
+    })
+
+    it('没有应答的等待期间同账号在别处给别的项目发了一批：项目对不上，不显示', async () => {
+      fakeClock()
+      backend({ '/ctrl/unified-ctrls-send': () => json({ code: 13, message: 'internal' }, 500) })
+      db = [OLD()]
+      const dlg = await prepare()
+      await oldShown()
+      await click(okIn(dlg))
+      await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+      db = [seedRec('B2', 'p3', { project_name: '别处给别的项目发的' }), OLD()]
+      await advance(RECORD_EVERY_MS + 100)
+      await advance(RECORD_EVERY_MS + 100)
+      expect(card().textContent).not.toContain('别处给别的项目发的')
+      expect(within(card()).getByText('暂无这次下发的执行记录')).toBeTruthy()
+    })
+
+    it('连续两次没有应答，第一次的记录在第二次发出前才出现：第二次不把它当成自己的', async () => {
+      fakeClock()
+      const be = backend({ '/ctrl/unified-ctrls-send': () => json({ code: 14, message: 'unavailable' }, 503) })
+      await click(okIn(await prepare()))
+      await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+      await advance(RECORD_WINDOW_MS)
+      await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+      // 第一次的记录这时才出现
+      db = [seedRec('B5', 'p1', { project_name: '第一次的记录' })]
+      await click(sendBtn())
+      await click(okIn(await screen.findByRole('alertdialog')))
+      await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(2))
+      await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+      await advance(RECORD_EVERY_MS + 100)
+      expect(card().textContent).not.toContain('第一次的记录')
+    })
+
+    it('确认后现查最近一批失败（不知道之前有哪些）、发送又没有应答：之后出现什么批次都不显示', async () => {
+      fakeClock()
+      let fail = false
+      backend({
+        '/ctrl/unified-ctrls-send': () => json({ code: 13, message: 'internal' }, 500),
+        '/ctrl/unified-ctrls-records': (c, n) => (fail ? json({ code: 13, message: 'internal' }, 500) : recordRoutes['/ctrl/unified-ctrls-records'](c, n)),
+      })
+      db = [OLD()]
+      const dlg = await prepare()
+      await oldShown()
+      fail = true
+      await click(okIn(dlg))
+      await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+      fail = false
+      db = [seedRec('B8', 'p1', { project_name: '说不清是哪次的' }), OLD()]
+      await advance(RECORD_EVERY_MS + 100)
+      await advance(RECORD_EVERY_MS + 100)
+      expect(card().textContent).not.toContain('说不清是哪次的')
+      expect(card().textContent).not.toContain('上一批')
+    })
+
+    it('上一次已受理并有结果，这一次被后端拒绝：表里是当前账号最近的一批，不写「暂无这次下发的执行记录」', async () => {
+      let reject = false
+      const be = backend({ '/ctrl/unified-ctrls-send': (c, n) => (reject ? json({ code: 7, message: 'no permission' }, 403) : recordRoutes['/ctrl/unified-ctrls-send'](c, n)) })
+      await click(okIn(await prepare()))
+      await waitFor(() => expect(resultRows()).toEqual([['测试项目0829', '成功', '2026-12-08 09:09:00']]), { timeout: 4000 })
+      await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+      reject = true
+      // 这期间同账号在别处又发了一批：被拒之后表里应是它（最近一批），不是本页控制器里留着的上一批
+      db.unshift(seedRec('B9', 'p1', { operate_time: '2026-12-08 02:00:00' }))
+      await click(sendBtn())
+      await click(okIn(await screen.findByRole('alertdialog')))
+      expect(await screen.findByText(/^下发失败：/)).toBeTruthy()
+      await waitFor(() => expect(resultRows()).toEqual([['测试项目0829', '成功', '2026-12-08 10:00:00']]))
+      expect(card().textContent).not.toContain('暂无这次下发的执行记录')
+      expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(2)
+    })
+
     it('已受理、还没查到这一批的记录：表里是「加载中…」，不是上一批；查到后显示这一批', async () => {
       fakeClock()
       backend()
@@ -822,6 +910,18 @@ describe('写锁（页面）：只作互斥', () => {
     expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(0)
     await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key, newValue: null })) })
     await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(document.body.textContent).not.toMatch(BANNED)
+  })
+
+  it('别的账号留下的批量下发互斥锁：只说「有一条下发正在进行」，不带项目名，没有「结果未知」的说法（第 2 轮评审）', async () => {
+    backend()
+    await mount()
+    await click(screen.getByText('测试项目0829'))
+    const m = { v: 1, op: 'tab-2', keys: ['project:p1'], projectId: 'p1', userId: 'someone-else', sentAt: Date.now() - 1000, until: Date.now() + 30_000 }
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: MUTEX_PREFIX + 'project:p1', newValue: JSON.stringify(m) })) })
+    const note = await screen.findByText(OTHER_BUSY_TEXT)
+    expect(note.textContent).not.toContain('测试项目0829')
+    expect(sendBtn().hasAttribute('disabled')).toBe(true)
     expect(document.body.textContent).not.toMatch(BANNED)
   })
 
