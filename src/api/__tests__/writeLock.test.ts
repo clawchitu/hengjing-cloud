@@ -20,7 +20,7 @@ import { fakeBackend, json } from './helpers'
 const {
   __resetWriteLockForTests, acquire, claim, configureWriteLock, currentAccount, isHolder, lockKeysOf, lockOf, lockVersion, markOverdue,
   markSent, onForceReread, release, requireVerify, settle, subscribe, verify, registerVerifier, parseStored, STORAGE_PREFIX,
-  DEFAULT_TTL_MS, MIN_TTL_MS, OTHER_ACCOUNT_TEXT, writeLockTtl, RETRY_DELAYS_MS, checkSentRecord, ROOM_IDS_MAX,
+  DEFAULT_TTL_MS, MIN_TTL_MS, OTHER_ACCOUNT_TEXT, writeLockTtl, RETRY_DELAYS_MS, checkSentRecord, ROOM_IDS_MAX, finishSent, MUTEX_PREFIX, parseMutex,
 } = L
 type LockToken = L.LockToken
 
@@ -465,13 +465,13 @@ describe('候选结果提交（#33）与无效核对', () => {
     expect(lockOf(PA)).toMatchObject({ owner: 'other-account', label: '', projectId: '' })
     expect(lockOf(PA)?.lastFields).toBeUndefined()
   })
-  it('回读失败时只把「改了的字段」记为结果未知：203 的 systemMode 0 = 不改', async () => {
+  it('回读失败时只把「改了的字段」记为结果未知（-1 = 不改）', async () => {
     const t = take(); claim(t)
-    markSent(t, Promise.resolve(), { msg: 203, deviceId: null, target: { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 } })
+    markSent(t, Promise.resolve(), { msg: 201, deviceId: 11, target: { temperature: -1, eco: -1, switch: 1 } })
     requireVerify(t, async () => { throw new Error('网络错误') })
     settle(t, 'unknown')
     await flush()
-    expect(lockOf(PA)?.lastFields).toEqual({ roomSwitch: 'unknown' })
+    expect(lockOf(PA)?.lastFields).toEqual({ switch: 'unknown' })
   })
 })
 
@@ -912,12 +912,9 @@ describe('持久化（localStorage）', () => {
     expect(checkSentRecord(REC)).toBeNull()
     expect(checkSentRecord({ msg: 201, deviceId: 1, target: { access_token: 'A1' } })).toMatch(/不合规/)
   })
-  it('checkSentRecord：203 运行模式为 -1（枚举外）一律拒发（不变是 0 = OPERATION_MODE_NONE）；0 和合法模式通过', () => {
+  it('checkSentRecord：统一控制（203）不登记核对数据，一律拒绝（12/8：结果只看执行记录，不做回读核对）', () => {
     const r203 = (systemMode: number) => ({ msg: 203, deviceId: null, target: { systemSwitch: -1, systemMode, roomSwitch: 1, roomTemp: -1 } })
-    expect(checkSentRecord(r203(-1))).toMatch(/运行模式为 -1.*未下发/)
-    expect(checkSentRecord(r203(0))).toBeNull()
-    expect(checkSentRecord(r203(100))).toBeNull()
-    for (const m of [1, 7, -2]) expect(checkSentRecord(r203(m)), String(m)).toMatch(/不是可选的模式.*未下发/)
+    for (const m of [0, 100, -1, 7]) expect(checkSentRecord(r203(m)), String(m)).toMatch(/统一控制不登记核对数据.*未下发/)
   })
   it('206 漏传目标房间集合：告警、照常落盘锁住；回包里的房间全部一致也按无法核对，不放锁', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1282,5 +1279,311 @@ describe('核对证据（evidence，#66）：只存写锁最后收下的那次�
     expect('lastEvidence' in L.endOf(KEY)!).toBe(false)
     expect(lockOf(PC)?.lastEvidence).toBeUndefined()
     setConfig(null)
+  })
+})
+
+describe('只作互斥的锁落盘（markSent 的 holdMs，统一控制批量下发）', () => {
+  const HOLD = 35_000
+  const mutexKeys = () => Object.keys(localStorage).filter((k) => k.startsWith(MUTEX_PREFIX))
+  const mrec = (o: Partial<L.StoredMutex> = {}): L.StoredMutex => ({ v: 1, op: 'm1', keys: [KEY, 'dtu:DTU-1', 'project:pa'], projectId: 'pa', userId: 'u1', sentAt: Date.now() - 1000, until: Date.now() + 20_000, ...o })
+  const putM = (r: object, key = KEY) => localStorage.setItem(MUTEX_PREFIX + key, JSON.stringify(r))
+
+  it('登记发出时落盘到单独的前缀：只有锁键、账号、发出时间和截止时间，没有核对数据；有效期到 sentAt + holdMs', () => {
+    const t = take(); claim(t)
+    markSent(t, new Promise(() => {}), undefined, { holdMs: HOLD })
+    expect(stored()).toEqual([])
+    expect(mutexKeys()).toEqual([MUTEX_PREFIX + KEY])
+    const raw = JSON.parse(localStorage.getItem(MUTEX_PREFIX + KEY)!) as L.StoredMutex
+    expect(Object.keys(raw).sort()).toEqual(['keys', 'op', 'projectId', 'sentAt', 'until', 'userId', 'v'])
+    expect(raw).toMatchObject({ v: 1, keys: lockKeysOf(PA), projectId: 'pa', userId: 'u1' })
+    expect(raw.until - raw.sentAt).toBe(HOLD)
+    expect(lockOf(PA)).toMatchObject({ phase: 'sent', verifiable: false, expiresAt: raw.until })
+    // 调用方声明结束：放锁并删记录
+    expect(finishSent(t)).toBe(true)
+    expect(mutexKeys()).toEqual([])
+  })
+  it('没人声明结束：到 holdMs 自己放开、删记录、发强制重读（不等 2 分钟有效期）', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const reread = vi.fn()
+    onForceReread(reread)
+    const t = take(); claim(t)
+    markSent(t, new Promise(() => {}), undefined, { holdMs: HOLD })
+    vi.advanceTimersByTime(HOLD - 1)
+    expect(lockOf(PA)).not.toBeNull()
+    vi.advanceTimersByTime(2)
+    expect(lockOf(PA)).toBeNull()
+    expect(mutexKeys()).toEqual([])
+    expect(reread).toHaveBeenCalledTimes(1)
+  })
+  it('holdMs 不超过有效期；带核对数据时 holdMs 不起作用（201 / 204 / 206 仍按有效期和核对走）', () => {
+    const t = take(); claim(t)
+    markSent(t, new Promise(() => {}), undefined, { holdMs: DEFAULT_TTL_MS * 10 })
+    const raw = JSON.parse(localStorage.getItem(MUTEX_PREFIX + KEY)!) as L.StoredMutex
+    expect(raw.until - raw.sentAt).toBe(DEFAULT_TTL_MS)
+    finishSent(t)
+    const t2 = take(); claim(t2)
+    markSent(t2, new Promise(() => {}), REC, { holdMs: HOLD })
+    expect(mutexKeys()).toEqual([])
+    expect(stored()).toEqual([STORAGE_PREFIX + KEY])
+    expect(lockOf(PA)!.expiresAt! - Date.now()).toBeGreaterThan(HOLD + 1000)
+    expect(finishSent(t2)).toBe(false)
+  })
+  it('没发出（未认领）、确定失败：放锁时记录一起删', async () => {
+    const t = take()
+    markSent(t, Promise.reject(new Error('x')), undefined, { holdMs: HOLD })
+    expect(mutexKeys()).toHaveLength(1)
+    await flush()
+    expect(lockOf(PA)).toBeNull()
+    expect(mutexKeys()).toEqual([])
+    const t2 = take(); claim(t2)
+    markSent(t2, Promise.reject(new Error('x')), undefined, { holdMs: HOLD })
+    settle(t2, 'fail')
+    await flush()
+    expect(lockOf(PA)).toBeNull()
+    expect(mutexKeys()).toEqual([])
+  })
+  it('刷新页面：锁还在（同屏的项目都取不到），到截止时间放开并删记录；不触发核对', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    putM(mrec({ until: Date.now() + 20_000 }))
+    vi.resetModules()
+    const R = await import('../writeLock')
+    const verifier = vi.fn(async () => true as const)
+    R.registerVerifier(203, verifier)
+    expect(R.lockOf(PA)).toMatchObject({ origin: 'restored', phase: 'sent', verifiable: false, label: '' })
+    expect(await R.verify(KEY)).not.toBe('released')
+    expect(R.lockOf(PA)).not.toBeNull()
+    expect(R.acquire(PA).ok).toBe(false)
+    expect(R.acquire(PB).ok).toBe(false)
+    expect(R.acquire(PC).ok).toBe(true)
+    vi.advanceTimersByTime(19_999)
+    expect(R.lockOf(PA)).not.toBeNull()
+    vi.advanceTimersByTime(2)
+    expect(R.lockOf(PA)).toBeNull()
+    expect(mutexKeys()).toEqual([])
+    expect(verifier).not.toHaveBeenCalled()
+  })
+  it('刷新时记录已过截止时间、或不合规：不恢复，记录清掉', async () => {
+    putM(mrec({ until: Date.now() - 1 }))
+    putM({ ...mrec(), msg: 203 }, 'screen:SCREEN-2')
+    vi.resetModules()
+    const R = await import('../writeLock')
+    expect(R.lockOf(PA)).toBeNull()
+    expect(R.lockOf(PC)).toBeNull()
+    expect(mutexKeys()).toEqual([])
+  })
+  it('parseMutex：多余字段、截止时间离现在超过有效期、sentAt 在未来、锁键不合规都拒绝', () => {
+    const now = Date.now()
+    const ok = mrec({ sentAt: now - 1000, until: now + 20_000 })
+    expect(parseMutex(JSON.stringify(ok), now)).toMatchObject({ op: 'm1' })
+    for (const bad of [
+      { ...ok, target: { switch: 1 } }, { ...ok, until: now + DEFAULT_TTL_MS + 1 }, { ...ok, until: now }, { ...ok, sentAt: now + 1 },
+      { ...ok, keys: ['x:1'] }, { ...ok, keys: [] }, { ...ok, v: 2 }, { ...ok, until: '1' }, { ...ok, projectId: '' },
+    ]) expect(parseMutex(JSON.stringify(bad), now), JSON.stringify(bad)).toBeNull()
+    expect(parseMutex('{坏', now)).toBeNull()
+    expect(parseMutex(null, now)).toBeNull()
+    // 两种记录互不解析
+    expect(parseStored(JSON.stringify(ok), now)).toBeNull()
+    expect(parseMutex(JSON.stringify(rec()), now)).toBeNull()
+  })
+  it('别的标签页的互斥锁：同步进来挡住本标签页；对方删记录就放开；带核对数据的锁的记录被删不影响它', () => {
+    const r = mrec({ op: 'other-tab' })
+    window.dispatchEvent(new StorageEvent('storage', { key: MUTEX_PREFIX + KEY, newValue: JSON.stringify(r) }))
+    expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'sent', verifiable: false })
+    expect(acquire(PB).ok).toBe(false)
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_PREFIX + KEY, newValue: null }))
+    expect(lockOf(PA)).not.toBeNull()
+    window.dispatchEvent(new StorageEvent('storage', { key: MUTEX_PREFIX + KEY, newValue: null }))
+    expect(lockOf(PA)).toBeNull()
+  })
+  describe('同一个键上两类记录交错（核对锁和互斥锁各有一条记录，第 2 轮评审）', () => {
+    const ev = (prefix: string, v: object | null) => {
+      // 真实浏览器里 storage 事件到的时候 localStorage 已经是新值
+      if (v) localStorage.setItem(prefix + KEY, JSON.stringify(v)); else localStorage.removeItem(prefix + KEY)
+      window.dispatchEvent(new StorageEvent('storage', { key: prefix + KEY, newValue: v ? JSON.stringify(v) : null }))
+    }
+    it('先核对锁、后互斥锁：互斥锁结束时核对锁还在；核对锁也结束才放开', () => {
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('先核对锁、后互斥锁，核对锁先结束：互斥锁接着锁，到它结束才放开', () => {
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'sent', verifiable: false })
+      expect(acquire(PB).ok).toBe(false)
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('先互斥锁、后核对锁：互斥锁结束后核对锁接着锁（不提前放开）', () => {
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      expect(lockOf(PA)).toMatchObject({ phase: 'sent' })
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('先互斥锁、后核对锁，核对锁的记录先删：互斥锁不受影响', () => {
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ phase: 'sent' })
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('互斥锁到截止时间自己放开时，同键还有效的核对锁记录接着锁', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex', until: Date.now() + 5000 }))
+      ev(STORAGE_PREFIX, rec({ op: 'verify', sentAt: Date.now() - 1000 }))
+      vi.advanceTimersByTime(5001)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+    })
+    it('刷新时两类记录都在：先挂上一把，它结束后另一把接着锁', async () => {
+      localStorage.setItem(STORAGE_PREFIX + KEY, JSON.stringify(rec({ op: 'verify' })))
+      localStorage.setItem(MUTEX_PREFIX + KEY, JSON.stringify(mrec({ op: 'mutex' })))
+      vi.resetModules()
+      const R = await import('../writeLock')
+      const first = R.lockOf(PA)!
+      expect(first.origin).toBe('restored')
+      const firstIsMutex = first.phase === 'sent'
+      // 别的标签页删掉先挂上的那一类记录
+      const prefix = firstIsMutex ? MUTEX_PREFIX : STORAGE_PREFIX
+      localStorage.removeItem(prefix + KEY)
+      window.dispatchEvent(new StorageEvent('storage', { key: prefix + KEY, newValue: null }))
+      expect(R.lockOf(PA)).toMatchObject({ origin: 'synced', phase: firstIsMutex ? 'unknown' : 'sent' })
+    })
+    it('本标签页自己的核对锁核对一致放开时，同键别的标签页的互斥锁记录接着锁', async () => {
+      const t = take(); claim(t)
+      markSent(t, Promise.resolve(), REC)
+      settle(t, 'ok')
+      localStorage.setItem(MUTEX_PREFIX + KEY, JSON.stringify(mrec({ op: 'other-tab' })))
+      window.dispatchEvent(new StorageEvent('storage', { key: MUTEX_PREFIX + KEY, newValue: JSON.stringify(mrec({ op: 'other-tab' })) }))
+      expect(lockOf(PA)).toMatchObject({ origin: 'local' })
+      requireVerify(t, async () => true)
+      await flush()
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'sent' })
+    })
+  })
+
+  it('别的账号留下的互斥锁：只显示泛化的归属，不带项目', async () => {
+    putM(mrec({ userId: 'u2' }))
+    vi.resetModules()
+    const R = await import('../writeLock')
+    R.__resetWriteLockForTests(() => acct)
+    // 重置清了内存锁：再走一次同步
+    window.dispatchEvent(new StorageEvent('storage', { key: MUTEX_PREFIX + KEY, newValue: JSON.stringify(mrec({ userId: 'u2' })) }))
+    expect(R.lockOf(PA)).toMatchObject({ owner: 'other-account', projectId: '', label: '' })
+  })
+})
+
+describe('acquire 的 shareWith：同一批下发里共用的键不重复占，其余的键照样查、照样占', () => {
+  /** 和 PA 共用控制屏，但 DTU 是另一个 */
+  const PX = { id: 'px', controlScreenId: 'SCREEN-1', dtuId: 'DTU-9' }
+  it('共用屏、另有自己的 DTU：新锁只占自己独有的键', () => {
+    const a = take(PA)
+    expect(acquire(PX).ok).toBe(false)
+    const r = acquire(PX, 'X', [a])
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(lockOf('dtu:DTU-9')).toMatchObject({ keys: ['dtu:DTU-9', 'project:px'], projectId: 'px' })
+    expect(lockOf(KEY)).toMatchObject({ projectId: 'pa' })
+    // 各放各的
+    release(r.token)
+    expect(lockOf('dtu:DTU-9')).toBeNull()
+    expect(lockOf(KEY)).not.toBeNull()
+  })
+  it('自己独有的键被别的下发占着：取不到', () => {
+    const other = take({ id: 'other', dtuId: 'DTU-9' }, '别的下发')
+    const a = take(PA)
+    const r = acquire(PX, 'X', [a])
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.busy.projectId).toBe('other')
+    expect(lockOf('project:px')).toBeNull()
+    release(other)
+  })
+  it('共用的键是别的锁占的（不在 shareWith 里）：照样取不到', () => {
+    take(PA)
+    const c = take(PC)
+    expect(acquire(PX, 'X', [c]).ok).toBe(false)
+  })
+  it('全部键都已被 shareWith 占着：按被占返回', () => {
+    const a = take(PA)
+    expect(acquire(PA, '', [a]).ok).toBe(false)
+  })
+})
+
+describe('finishSent：只作互斥的下发（统一控制）由调用方声明结束', () => {
+  it('已认领、没登记核对数据的锁：放开，并发一次强制重读', async () => {
+    const reread = vi.fn()
+    onForceReread(reread)
+    const t = take(); claim(t)
+    markSent(t, Promise.resolve())
+    await flush()
+    // 不带核对数据：不落盘、不进入待核对、没有核对器
+    expect(localStorage.getItem(STORAGE_PREFIX + KEY)).toBeNull()
+    expect(lockOf(PA)).toMatchObject({ phase: 'sent', verifiable: false })
+    expect(finishSent(t)).toBe(true)
+    expect(lockOf(PA)).toBeNull()
+    expect(reread).toHaveBeenCalledTimes(1)
+    expect(reread).toHaveBeenCalledWith({ keys: lockKeysOf(PA), projectId: 'pa' })
+    // 只放一次
+    expect(finishSent(t)).toBe(false)
+    expect(reread).toHaveBeenCalledTimes(1)
+  })
+  it('原写还没结算也能放（发送没有应答、等到窗口结束的那种）', () => {
+    const t = take(); claim(t)
+    markSent(t, new Promise(() => {}))
+    expect(finishSent(t)).toBe(true)
+    expect(lockOf(PA)).toBeNull()
+  })
+  it('带核对数据的锁（201 / 204 / 206）一律拒绝：不能用它绕过回读核对', async () => {
+    for (const phase of ['sent', 'unknown'] as const) {
+      const t = take(); claim(t)
+      markSent(t, Promise.resolve(), REC)
+      if (phase === 'unknown') settle(t, 'unknown')
+      await flush()
+      expect(finishSent(t), phase).toBe(false)
+      expect(lockOf(PA), phase).toMatchObject({ phase })
+      __resetWriteLockForTests(() => acct)
+      configureWriteLock({ resolveProject: (id) => visible[id] ?? null })
+      localStorage.clear()
+    }
+  })
+  it('还没认领（held）的不走这里：返回 false，锁还在（用 release）', () => {
+    const t = take()
+    expect(finishSent(t)).toBe(false)
+    expect(lockOf(PA)).toMatchObject({ phase: 'held' })
+  })
+  it('换过的锁：旧 token 放不掉新锁', () => {
+    const t1 = take(); claim(t1)
+    markSent(t1, Promise.resolve())
+    expect(finishSent(t1)).toBe(true)
+    const t2 = take(); claim(t2)
+    markSent(t2, Promise.resolve())
+    expect(finishSent(t1)).toBe(false)
+    expect(lockOf(PA)).not.toBeNull()
+    expect(finishSent(t2)).toBe(true)
+  })
+  it('漏调时锁照旧到有效期自动放开', () => {
+    vi.useFakeTimers()
+    const t = take(); claim(t)
+    markSent(t, Promise.resolve())
+    vi.advanceTimersByTime(DEFAULT_TTL_MS - 1)
+    expect(lockOf(PA)).not.toBeNull()
+    vi.advanceTimersByTime(2)
+    expect(lockOf(PA)).toBeNull()
+  })
+})
+
+describe('旧版本落盘的 203 锁', () => {
+  it('parseStored 丢掉 msg 203 的记录（没有核对器了）；201 照常', () => {
+    const base = { v: 1, op: 'x-1', keys: [KEY], projectId: 'pa', userId: 'u1', sentAt: Date.now() - 1000, deviceId: null }
+    expect(parseStored(JSON.stringify({ ...base, msg: 203, target: { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 } }))).toBeNull()
+    expect(parseStored(JSON.stringify({ ...base, msg: 201, deviceId: 11, target: { temperature: 24 } }))).not.toBeNull()
   })
 })

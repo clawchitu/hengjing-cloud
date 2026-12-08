@@ -1,8 +1,9 @@
 // 写锁核对用的纯比对函数（不发请求，读取由调用方注入）：把持久化的核对数据（消息号、设备 id、目标字段与值）与回读结果比对。
 // 按消息类型回读：201 / 206 → 200（房间温控数据）；204 → 210（运行控制数据，matchRunningCtrl）。
-// 下发时数值字段「不变」传 -1（后端 11/25 答复第 4 条，201 / 204 / 206 所有字段）；枚举字段用枚举里的不变值（203 的 system_mode = 0，见 ctrl.ts）。
+// 下发时数值字段「不变」传 -1（后端 11/25 答复第 4 条，201 / 204 / 206 所有字段）。
+// 统一控制（203 / 批量下发）不在这里：12/8 起它的结果只看后端的执行记录，不做回读核对（src/features/unified）。
 //
-// 比对口径（11/24 Fable 裁定；与统一控制 src/features/unified/batch.ts 的 summarizeRooms 同一套读数规则）：
+// 比对口径（11/24 Fable 裁定）：
 // - 200 的 switch、eco 是 proto3 普通标量，值为 0 时线上本来就省略，解码出来的 0 就是真实读数，直接比对。
 // - 200 的 set_temp、210 的 dew_point / humidity_set 是嵌套消息 SetData，取 value（setData.ts）：SetData 在、value 省略是真实的 0；
 //   整个 SetData 缺失是没有这项数据，按读数无效处理（无法核对）。
@@ -11,7 +12,7 @@
 //     unverifiable 无法核对 / unknown 结果未知（读数不可信：目标房间面板离线）。
 //   无法核对用于四种情况：① 整个目标房间条目缺失；② 回包成功但没有任何房间（如 {}）；③ 写入目标在 200 里没有对应字段
 //   （见 VERIFIABLE_FIELDS）；④ 206 没有可信的目标房间集合（roomIds 缺失或为空）。读数无效（-100 无效数据、65536 未初始化、
-//   -1、非有限数）按设备没回报，也算无法核对（与 summarizeRooms 一致）。0 是有效读数（后端 11/25 答复第 9 条）。
+//   -1、非有限数）按设备没回报，也算无法核对。0 是有效读数（后端 11/25 答复第 9 条）。
 // - 房间开关（201 / 206 的 switch）：后端 11/25 答复第 1 条，控制屏没上报房间状态，200 读到的是默认值 0。
 //   features.roomSwitchReported 为 false（默认）时，开关一律无法核对——读到的 0 不能当作「未变化」，也不能当作「已生效」。
 // - 整体结论（verdictOf，唯一的优先级函数）：结果未知 > 未变化 > 无法核对 > 已生效（Fable 裁定 B：未变化是回读确认的
@@ -19,16 +20,13 @@
 // - 回读请求本身失败（网络错误、超时、非 2xx）由调用方的读取抛错，写锁归为结果未知，不走这里。
 // - 写锁只有整体为「已生效」（所有目标字段都一致）才放锁；其余三种都锁到核对一致或有效期到期。
 //
-// 203（统一控制）对照 docs/api/ctrlcb.proto：200 的 RoomTemperatureData 只有房间级的 switch（#13）与 set_temp（#6），能核对
-// 203 的 room_switch 与 room_temp；200–210 里没有系统开关 system_switch 与运行模式 system_mode 的读数，这两项无法核对。
-//
 // 用法（页面或应用初始化时）：
 //   registerVerifier(201, async (rec, signal) => matchRoomSet(rec, await callCtrl(200, rec.projectId, {}, { signal })))
 //   registerVerifier(206, async (rec, signal) => matchAllRoomsSwitch(rec, await callCtrl(200, rec.projectId, {}, { signal })))
 import type { CtrlReply } from './ctrl'
 import { roomSwitchReported } from './config'
 import { setDataValue } from './setData'
-import { INVALID_HOURLY, MODE_UNCHANGED, NO_DATA } from './values'
+import { INVALID_HOURLY, NO_DATA } from './values'
 import { isDeviceId, type FieldResult, type MatchDetail, type SentRecord } from './writeLock'
 
 type Rooms = Pick<CtrlReply<200>, 'data'>
@@ -36,22 +34,19 @@ type Room = Rooms['data'][number]
 
 /**
  * 「字段可核对」清单：各消息号下，哪些写入字段能在回读里找到对应读数。不在清单里的字段一旦改了（不是 -1），该字段无法核对。
- * 203 只列出能用 200 核对的房间级字段；systemSwitch、systemMode 没有回读。
  */
 export const VERIFIABLE_FIELDS: Readonly<Record<number, readonly string[]>> = Object.freeze({
   201: Object.freeze(['temperature', 'eco', 'switch', 'ends']),
   206: Object.freeze(['switch']),
-  203: Object.freeze(['roomSwitch', 'roomTemp']),
   204: Object.freeze(['controlType', 'dewPoint', 'humiditySet', 'windSpeed', 'switch']),
 })
 /** 某消息号的某个写入字段能不能核对 */
 export const isVerifiableField = (msg: number, field: string) => (VERIFIABLE_FIELDS[msg] ?? []).includes(field)
 /**
- * 按消息类型判断写入字段是否为「不改」（唯一口径，写锁与比对函数都用它）：数值字段是 -1；
- * 203 的 systemMode 是枚举，「不改」是 0（OPERATION_MODE_NONE），它的 -1 不算「不改」（-1 在发送前就被 checkSentRecord 和 guard 拒绝）。
- * 其余字段的 0 不是「不改」
+ * 写入字段是否为「不改」（唯一口径，写锁与比对函数都用它）：201 / 204 / 206 都是数值字段，「不改」是 -1，0 不是「不改」。
+ * 前两个参数留着（调用处按消息号、字段名传），以后有枚举字段的消息接入时在这里分支
  */
-export const isNoChange = (msg: number, field: string, v: unknown) => (msg === 203 && field === 'systemMode' ? v === MODE_UNCHANGED : v === -1)
+export const isNoChange = (_msg: number, _field: string, v: unknown) => v === -1
 
 /** 混合字段的整体优先级（数字越大越优先）：结果未知 > 未变化 > 无法核对 > 已生效（Fable 裁定 B）。只在这里改 */
 const PRIORITY: Record<FieldResult, number> = { unknown: 3, unchanged: 2, unverifiable: 1, applied: 0 }

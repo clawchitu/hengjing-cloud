@@ -1,25 +1,15 @@
-// 执行记录（unified-ctrls-records）的解析与轮询：记录状态 → 原 203 应答的三种形状（成功 / 明确被拒 / 应答未知）。
-// 只注入查询函数和时钟，不发任何请求。
+// 执行记录（unified-ctrls-records）的解析与按批次取数：只注入查询函数，不发任何请求。
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError } from '@/api/errors'
-import { __resetWriteLockForTests } from '@/api/writeLock'
-import { cleanMessage, normalizeResult, utcToBeijing, pickRecord, RECORD_EVERY_MS, RECORD_FIRST_MS, RECORD_TEXT, waitRecord } from '../records'
+import {
+  cleanMessage, rawMessage, fetchBatch, fetchLatestBatch, hasPending, normalizeResult, RECORD_MAX_PAGES, RECORD_PAGE_SIZE, RESULT_LABEL, resultLabel, toRecordRows, utcToBeijing,
+  type RecordFilter,
+} from '../records'
 
-const rec = (result: unknown, extra: Record<string, unknown> = {}) => ({ id: 'r', batch_id: 'B1', project_id: 'p1', result, message: '', ...extra })
-
-/** 假时钟：sleep 只推进时间；query 按调用次数返回 */
-function harness(replies: Array<unknown | (() => unknown)>, windowMs = 12_000) {
-  let t = 0
-  let n = 0
-  const query = vi.fn(async () => {
-    const r = replies[Math.min(n++, replies.length - 1)]
-    const v = typeof r === 'function' ? (r as () => unknown)() : r
-    if (v instanceof Error) throw v
-    return v
-  })
-  const deps = { query, sleep: async (ms: number) => { t += ms }, now: () => t, windowMs }
-  return { query, deps, elapsed: () => t }
-}
+/** 真实接口的记录形状（12/8 测试环境读到的字段） */
+const rec = (result: unknown, extra: Record<string, unknown> = {}) => ({
+  id: 'r1', batch_id: 'B1', project_id: 'p1', project_name: '测试项目0829', project_code: '240829001', result, operate_time: '2026-12-08 01:09:00',
+  operator_id: 'u1', operator_name: '测试', ...extra,
+})
 
 describe('normalizeResult', () => {
   it.each([
@@ -29,25 +19,23 @@ describe('normalizeResult', () => {
   ])('%s → %s', (v, want) => expect(normalizeResult(v)).toBe(want))
 })
 
-describe('pickRecord：batch_id 与 project_id 都对上的恰好一条才采用', () => {
-  it('一条', () => expect(pickRecord({ records: [rec(2)] }, 'B1', 'p1')).toEqual({ kind: 'one', result: 'success', message: '', operateTime: null }))
-  it('别的批次、别的项目不算', () => {
-    expect(pickRecord({ records: [rec(2, { batch_id: 'B0' }), rec(2, { project_id: 'p2' })] }, 'B1', 'p1')).toEqual({ kind: 'none' })
-  })
-  it('空回包 {}、records 不是数组 → 没有', () => {
-    expect(pickRecord({}, 'B1', 'p1')).toEqual({ kind: 'none' })
-    expect(pickRecord({ records: 'x' }, 'B1', 'p1')).toEqual({ kind: 'none' })
-    expect(pickRecord(null, 'B1', 'p1')).toEqual({ kind: 'none' })
-  })
-  it('重复 → 无法确认', () => expect(pickRecord({ records: [rec(2), rec(3)] }, 'B1', 'p1')).toEqual({ kind: 'many' }))
-})
-
 describe('operate_time：后端 11/26 确认是 UTC（不带时区），前端转北京时间', () => {
   it('01:09:00（UTC）显示成 09:09:00', () => expect(utcToBeijing('2026-11-26 01:09:00')).toBe('2026-11-26 09:09:00'))
   it('跨天', () => expect(utcToBeijing('2026-11-25 20:30:05')).toBe('2026-11-26 04:30:05'))
-  it.each([undefined, '', '2026-11-26T01:09:00Z', '2026-13-01 00:00:00', '2026-11-26 25:00:00', '2026-11-26 01:30:75', 123])('格式不对（%s）→ null，退回前端时间', (v) => expect(utcToBeijing(v)).toBeNull())
-  it('pickRecord 带出转换后的时间', () => {
-    expect(pickRecord({ records: [rec(2, { operate_time: '2026-11-26 01:13:02' })] }, 'B1', 'p1')).toMatchObject({ operateTime: '2026-11-26 09:13:02' })
+  it.each([undefined, '', '2026-11-26T01:09:00Z', '2026-13-01 00:00:00', '2026-11-26 25:00:00', '2026-11-26 01:30:75', 123])('格式不对（%s）→ null', (v) => expect(utcToBeijing(v)).toBeNull())
+})
+
+describe('rawMessage：记录里的原因原样显示', () => {
+  it('不截断、不合并空白和换行，只去首尾空白；不是字符串按空', () => {
+    const long = '故障原因'.repeat(30)
+    expect(rawMessage(long)).toBe(long)
+    expect(rawMessage('  第一行\n  第二行  有空格 \n')).toBe('第一行\n  第二行  有空格')
+    expect(rawMessage(3)).toBe('')
+    expect(rawMessage(undefined)).toBe('')
+  })
+  it('toRecordRows 的 message 用它：120 字的原因完整保留', () => {
+    const long = '故障原因'.repeat(30)
+    expect(toRecordRows({ records: [{ id: 'r', batch_id: 'B', project_id: 'p', result: 3, message: long + '\n第二行' }] })[0].message).toBe(long + '\n第二行')
   })
 })
 
@@ -59,53 +47,84 @@ describe('cleanMessage', () => {
   })
 })
 
-describe('waitRecord：轮询到终态或窗口结束', () => {
-  const ac = () => new AbortController().signal
-  it('1 秒后查第一次；成功 → success', async () => {
-    const h = harness([{ records: [rec(2)] }])
-    expect(await waitRecord('B1', 'p1', ac(), h.deps)).toEqual({ kind: 'success', operateTime: null })
-    expect(h.query).toHaveBeenCalledTimes(1)
-    expect(h.query).toHaveBeenCalledWith({ batch_id: 'B1' }, expect.anything())
-    expect(h.elapsed()).toBe(RECORD_FIRST_MS)
+describe('toRecordRows：记录原样成行', () => {
+  it('四种状态、原因、时间（UTC → 北京时间）', () => {
+    expect(toRecordRows({ records: [rec(2), rec(3, { id: 'r2', project_id: 'p2', message: '控制屏未连接' })], total: '2' })).toEqual([
+      { id: 'r1', batchId: 'B1', projectId: 'p1', projectName: '测试项目0829', projectCode: '240829001', operatorId: 'u1', result: 'success', rawResult: '2', message: '', at: '2026-12-08 09:09:00' },
+      { id: 'r2', batchId: 'B1', projectId: 'p2', projectName: '测试项目0829', projectCode: '240829001', operatorId: 'u1', result: 'failure', rawResult: '3', message: '控制屏未连接', at: '2026-12-08 09:09:00' },
+    ])
   })
-  it('等待中 → 隔 2.5 秒再查 → 失败（带清洗过的 message）', async () => {
-    const h = harness([{ records: [rec(1)] }, { records: [rec(3, { message: '屏忙\n' })] }])
-    expect(await waitRecord('B1', 'p1', ac(), h.deps)).toEqual({ kind: 'failure', message: '屏忙', operateTime: null })
-    expect(h.elapsed()).toBe(RECORD_FIRST_MS + RECORD_EVERY_MS)
+  it('空回包 {}、records 不是数组、条目不是对象 → 没有行', () => {
+    expect(toRecordRows({})).toEqual([])
+    expect(toRecordRows({ records: 'x' })).toEqual([])
+    expect(toRecordRows(null)).toEqual([])
+    expect(toRecordRows({ records: [null, 3, rec(1)] })).toHaveLength(1)
   })
-  it.each([
-    ['超时（4）', [{ records: [rec(4)] }], RECORD_TEXT.timeout],
-    ['一直等待中到窗口结束', [{ records: [rec(1)] }], RECORD_TEXT.pending],
-    ['一直查不到', [{}], RECORD_TEXT.none],
-    ['重复记录', [{ records: [rec(2), rec(2)] }], RECORD_TEXT.many],
-    ['状态认不出', [{ records: [rec(0)] }], RECORD_TEXT.unrecognized],
-    ['一直查询失败', [new ApiError('server', 'x', { status: 500 })], RECORD_TEXT.readFailed],
-    ['403 无权限（立即停）', [new ApiError('forbidden', 'no permission', { status: 403 })], RECORD_TEXT.forbidden],
-  ])('%s → 结果未知', async (_n, replies, note) => {
-    const h = harness(replies)
-    expect(await waitRecord('B1', 'p1', ac(), h.deps)).toEqual({ kind: 'unknown', note })
-    // 窗口内结束（12 秒），不无限查
-    expect(h.elapsed()).toBeLessThanOrEqual(12_000)
+  it('时间格式不对 → at 为 null；名称去控制字符', () => {
+    expect(toRecordRows({ records: [rec(2, { operate_time: 'x', project_name: 'a\u0000b' })] })[0]).toMatchObject({ at: null, projectName: 'a b' })
   })
-  it('查询失败一次后恢复 → 照常采用', async () => {
-    const h = harness([new ApiError('network', 'x'), { records: [rec(2)] }])
-    expect(await waitRecord('B1', 'p1', ac(), h.deps)).toEqual({ kind: 'success', operateTime: null })
+})
+
+describe('状态显示：只有后端的四种，认不出的照原值', () => {
+  it('四种', () => expect(RESULT_LABEL).toEqual({ pending: '等待中', success: '成功', failure: '失败', timeout: '超时' }))
+  it.each([[1, '等待中'], [2, '成功'], [3, '失败'], [4, '超时'], [7, '7'], ['RESULT_X', 'RESULT_X'], [undefined, '—'], [0, '0']])('%s → %s', (v, want) => {
+    expect(resultLabel(toRecordRows({ records: [rec(v)] })[0])).toBe(want)
   })
-  it('403 只查一次', async () => {
-    const h = harness([new ApiError('forbidden', 'no permission', { status: 403 })])
-    await waitRecord('B1', 'p1', ac(), h.deps)
-    expect(h.query).toHaveBeenCalledTimes(1)
+  it('任何状态的显示里都没有前端自己的判断词', () => {
+    for (const v of [1, 2, 3, 4, 0, 9, 'X', undefined]) expect(resultLabel(toRecordRows({ records: [rec(v)] })[0])).not.toMatch(/核对|验证|未知|生效|未变化/)
   })
-  it('轮询期间换了账号：迟到的成功不采用 → 结果未知', async () => {
-    let user = 'u1'
-    __resetWriteLockForTests(() => ({ user, gen: 1 }))
-    const h = harness([() => { user = 'u2'; return { records: [rec(2)] } }])
-    expect(await waitRecord('B1', 'p1', ac(), h.deps)).toEqual({ kind: 'unknown', note: RECORD_TEXT.account })
-    __resetWriteLockForTests()
+  it('hasPending', () => {
+    expect(hasPending(toRecordRows({ records: [rec(2), rec(1)] }))).toBe(true)
+    expect(hasPending(toRecordRows({ records: [rec(2), rec(4), rec(3)] }))).toBe(false)
+    expect(hasPending([])).toBe(false)
   })
-  it('离开页面（取消）：迟到的成功不采用 → 结果未知', async () => {
-    const c = new AbortController()
-    const h = harness([() => { c.abort(); return { records: [rec(2)] } }])
-    expect(await waitRecord('B1', 'p1', c.signal, h.deps)).toEqual({ kind: 'unknown', note: RECORD_TEXT.aborted })
+})
+
+const sig = () => new AbortController().signal
+
+describe('fetchBatch：按批次号分页取完', () => {
+  it('一页取完：请求带 batch_id 和分页；别的批次的条目不要', async () => {
+    const query = vi.fn(async (_f: RecordFilter) => ({ records: [rec(2), rec(2, { id: 'x', batch_id: 'B0' })], total: '2' }))
+    expect((await fetchBatch('B1', sig(), query)).map((r) => r.id)).toEqual(['r1'])
+    expect(query.mock.calls.map((c) => c[0])).toEqual([{ page_options: { page: 1, limit: RECORD_PAGE_SIZE }, batch_id: 'B1' }])
+  })
+  it('多页：按 total 翻到取完', async () => {
+    const page = (n: number, from: number) => Array.from({ length: n }, (_, i) => rec(2, { id: `r${from + i}`, project_id: `p${from + i}` }))
+    const query = vi.fn(async (f: RecordFilter) => (f.page_options.page === 1 ? { records: page(RECORD_PAGE_SIZE, 0), total: String(RECORD_PAGE_SIZE + 3) } : { records: page(3, RECORD_PAGE_SIZE), total: String(RECORD_PAGE_SIZE + 3) }))
+    expect(await fetchBatch('B1', sig(), query)).toHaveLength(RECORD_PAGE_SIZE + 3)
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+  it('后端不给 total：取到不满一页为止；一直是满页也不超过页数上限', async () => {
+    const full = Array.from({ length: RECORD_PAGE_SIZE }, (_, i) => rec(2, { id: `r${i}` }))
+    const query = vi.fn(async (_f: RecordFilter) => ({ records: full }))
+    await fetchBatch('B1', sig(), query)
+    expect(query).toHaveBeenCalledTimes(RECORD_MAX_PAGES)
+  })
+  it('查询失败照原样抛出（由调用方决定怎么提示）', async () => {
+    await expect(fetchBatch('B1', sig(), async () => { throw new Error('boom') })).rejects.toThrow('boom')
+  })
+})
+
+describe('fetchLatestBatch：当前账号最近一批', () => {
+  it('先按操作人取最近一条，再按它的批次号取整批', async () => {
+    const query = vi.fn(async (f: RecordFilter) => (f.operator_id ? { records: [rec(2, { batch_id: 'B9' })], total: '40' } : { records: [rec(2, { batch_id: 'B9' }), rec(4, { id: 'r2', batch_id: 'B9', project_id: 'p2' })], total: '2' }))
+    const got = await fetchLatestBatch('u1', sig(), query)
+    expect(got).toMatchObject({ batchId: 'B9' })
+    expect(got!.rows.map((r) => r.result)).toEqual(['success', 'timeout'])
+    expect(query.mock.calls.map((c) => c[0])).toEqual([
+      { page_options: { page: 1, limit: 1 }, operator_id: 'u1' },
+      { page_options: { page: 1, limit: RECORD_PAGE_SIZE }, batch_id: 'B9' },
+    ])
+  })
+  it('没有记录 → null；没有操作人 → 不查', async () => {
+    const query = vi.fn(async (_f: RecordFilter) => ({}))
+    expect(await fetchLatestBatch('u1', sig(), query)).toBeNull()
+    expect(await fetchLatestBatch('', sig(), query)).toBeNull()
+    expect(query).toHaveBeenCalledTimes(1)
+  })
+  it('接口返回的是别人的记录（没按操作人过滤）→ 不显示', async () => {
+    const query = vi.fn(async (_f: RecordFilter) => ({ records: [rec(2, { operator_id: 'someone-else' })] }))
+    expect(await fetchLatestBatch('u1', sig(), query)).toBeNull()
+    expect(query).toHaveBeenCalledTimes(1)
   })
 })

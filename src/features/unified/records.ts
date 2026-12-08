@@ -1,21 +1,10 @@
-// 统一控制的执行记录（POST /ctrl/unified-ctrls-records，docs/api/接口文档.md 11.2）与批量下发的发送函数。
+// 统一控制的执行记录（POST /ctrl/unified-ctrls-records，docs/api/接口文档.md 11.2）。
 //
-// 后端 11/26 08:43（周强）：统一控制改用 unified-ctrls-send 下发（会写执行记录）；203 只是转发给控制屏的消息类型，不写记录。
-// 做法（方案见 PR 描述）：仍是每个项目一条下发（project_ids 只放这一个项目，一个 batch_id），状态机、写锁、205 预检、
-// 下发前后 200 回读都不变；只把「203 同步应答」换成「send 返回 batch_id → 轮询这条记录的执行状态」：
-//
-// | 记录（按 batch_id 查，本项目恰好 1 条） | 等价于原 203 应答 | 之后 |
-// | 2 成功                                  | success=true      | 只算「已下发」，由 200 回读定 已生效 / 未变化 / 无法核对 / 结果未知 |
-// | 3 失败                                  | success=false     | 明确被拒 → 失败，放锁 |
-// | 4 超时、1 等待中直到窗口结束、0 条、多条、result 认不出、查询一直失败、403、离开页面、换了账号 | 应答未知 | 回读一致 → 已生效，否则结果未知；写锁转 unknown 继续自动核对 |
-//
-// 记录永远不会单独产生「已生效」。send 本身：认领前出错 = 未下发；403 / 400 = 失败；超时、断网、5xx、503（含 code 14）、
-// 200 但没有 batch_id = 结果未知（请求可能已入库并转发给控制屏，不能让用户以为没发而重复下发）。
-import { getUnifiedCtrlsRecords, sendUnifiedCtrls, type CtrlReply, type WriteQuery } from '@/api/ctrl'
-import { getConfig } from '@/api/config'
-import { ApiError, isApiError } from '@/api/errors'
-import { currentAccount, sameAccount } from '@/api/writeLock'
-import type { BatchProject, BatchSender } from './batch'
+// 12/8 需求（docs/requirements-1208、docs/plan-v2.md 4.2）：「最近一次执行结果」直接显示后端的执行记录，前端不再自己读设备状态去判断。
+// 状态只有后端的四种：等待中、成功、失败、超时；失败和超时在状态下面显示记录里的 message（后端给的原因）。
+// - 下发后：按 batch_id 取这一批的全部记录（分页取完），见 batch.ts 的轮询。
+// - 进页面：查当前账号最近的一条记录（operator_id，接口按时间倒序），再按它的 batch_id 取整批。
+import { getUnifiedCtrlsRecords } from '@/api/ctrl'
 
 export type RecordResult = 'pending' | 'success' | 'failure' | 'timeout' | 'unknown'
 
@@ -35,7 +24,10 @@ export function normalizeResult(v: unknown): RecordResult {
   return 'unknown'
 }
 
-/** 记录里的 message 只在「失败」时进「下发核对」明细：去控制字符、截断 80 字 */
+/** 记录里的原因（message，失败 / 超时时显示在状态下面）：后端给什么显示什么，不截断、不合并空白，只去掉首尾空白 */
+export const rawMessage = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+/** 单行显示的文字（项目名、认不出的状态原值）：去控制字符、合并空白、截断 80 字 */
 export function cleanMessage(v: unknown): string {
   if (typeof v !== 'string') return ''
   // eslint-disable-next-line no-control-regex
@@ -45,7 +37,7 @@ export function cleanMessage(v: unknown): string {
 
 /**
  * 记录的 operate_time（"yyyy-MM-dd HH:mm:ss"）：后端 11/26 确认是 UTC、不带时区，由前端转换。按 UTC 解析，转成北京时间
- * （Asia/Shanghai）同样格式；格式不对返回 null（结果卡退回前端记录的下发时间）
+ * （Asia/Shanghai）同样格式；格式不对返回 null（结果表显示「—」）
  */
 export function utcToBeijing(v: unknown): string | null {
   const m = typeof v === 'string' ? /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(v.trim()) : null
@@ -60,110 +52,72 @@ export function utcToBeijing(v: unknown): string | null {
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
 }
 
-export type Picked = { kind: 'one'; result: RecordResult; message: string; operateTime: string | null } | { kind: 'none' } | { kind: 'many' }
-/** 本批次里本项目的记录：batch_id、project_id 都对上的恰好一条才采用（REVIEW 12.3 第 9 条：重复或缺失都算无法确认） */
-export function pickRecord(reply: unknown, batchId: string, projectId: string): Picked {
-  const list = (reply as { records?: unknown } | null)?.records
-  const rows = (Array.isArray(list) ? list : []).filter((r): r is Record<string, unknown> =>
-    !!r && typeof r === 'object' && (r as Record<string, unknown>).project_id === projectId && (r as Record<string, unknown>).batch_id === batchId)
-  if (rows.length === 0) return { kind: 'none' }
-  if (rows.length > 1) return { kind: 'many' }
-  return { kind: 'one', result: normalizeResult(rows[0].result), message: cleanMessage(rows[0].message), operateTime: utcToBeijing(rows[0].operate_time) }
+/** 结果表的一行：一条执行记录 */
+export interface RecordRow {
+  id: string
+  batchId: string
+  projectId: string
+  projectName: string
+  projectCode: string
+  /** 操作人 id（只用来确认「最近一批」确实是当前账号的，不显示） */
+  operatorId: string
+  result: RecordResult
+  /** 状态原值（认不出时照它显示） */
+  rawResult: string
+  message: string
+  /** 操作时间（已转北京时间）；没有或格式不对为 null */
+  at: string | null
 }
 
-/** 记录轮询：send 返回后 1 秒查第一次，之后上一次返回后隔 2.5 秒；单次 5 秒超时；窗口 = ctrlTimeoutMs（默认 12 秒） */
+const text = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '')
+
+/** 回包 → 行（按接口返回的顺序）；不是对象的条目丢掉 */
+export function toRecordRows(reply: unknown): RecordRow[] {
+  const list = (reply as { records?: unknown } | null)?.records
+  return (Array.isArray(list) ? list : []).filter((r): r is Record<string, unknown> => !!r && typeof r === 'object').map((r) => ({
+    id: text(r.id), batchId: text(r.batch_id), projectId: text(r.project_id), projectName: cleanMessage(r.project_name), projectCode: text(r.project_code), operatorId: text(r.operator_id),
+    result: normalizeResult(r.result), rawResult: cleanMessage(text(r.result)), message: rawMessage(r.message), at: utcToBeijing(r.operate_time),
+  }))
+}
+
+/** 状态显示：后端的四种；认不出的照原值显示（没有原值显示「—」） */
+export const RESULT_LABEL: Readonly<Record<Exclude<RecordResult, 'unknown'>, string>> = Object.freeze({ pending: '等待中', success: '成功', failure: '失败', timeout: '超时' })
+export const resultLabel = (r: Pick<RecordRow, 'result' | 'rawResult'>): string => (r.result === 'unknown' ? r.rawResult || '—' : RESULT_LABEL[r.result])
+
+/** 还有「等待中」的记录 */
+export const hasPending = (rows: readonly RecordRow[]): boolean => rows.some((r) => r.result === 'pending')
+
+/** 记录轮询：发出后 1 秒查第一次，之后上一次返回后隔 2.5 秒；单次 5 秒超时；窗口 35 秒（后端 30 秒判超时，留 5 秒余量） */
 export const RECORD_FIRST_MS = 1_000
 export const RECORD_EVERY_MS = 2_500
 export const RECORD_REQUEST_MS = 5_000
+export const RECORD_WINDOW_MS = 35_000
+/** 一页的条数、最多翻的页数（一批最多多少个项目文档没写，按分页取完；翻到上限就停） */
+export const RECORD_PAGE_SIZE = 100
+export const RECORD_MAX_PAGES = 20
 
-export const RECORD_TEXT = {
-  timeout: '已下发，结果未知：执行记录为「超时」（控制屏 30 秒内未回调）',
-  pending: '已下发，结果未知：执行记录仍在等待中',
-  none: '已下发，结果未知：未查到本次执行记录',
-  many: '已下发，结果未知：执行记录重复，无法确认',
-  unrecognized: '已下发，结果未知：执行记录状态无法识别',
-  forbidden: '已下发，结果未知：当前账号无执行记录查询权限',
-  readFailed: '已下发，结果未知：执行记录查询失败',
-  aborted: '已下发，结果未知：已离开页面，未继续查询执行记录',
-  account: '已下发，结果未知：登录账号已变化，未采用执行记录',
-  noBatch: '已下发，结果未知：下发接口未返回批次号',
-  sendUnavailable: '已下发，结果未知：下发接口暂不可用（503）',
-  failed: '执行记录：失败',
-} as const
+export type RecordFilter = { page_options: { page: number; limit: number }; batch_id?: string; operator_id?: string }
+export type RecordQuery = (filter: RecordFilter, signal: AbortSignal) => Promise<unknown>
+const defaultQuery: RecordQuery = (f, s) => getUnifiedCtrlsRecords(f, s, RECORD_REQUEST_MS)
 
-/** operateTime：记录的操作时间（已转北京时间），没有或格式不对为 null */
-export type RecordOutcome = { kind: 'success'; operateTime: string | null } | { kind: 'failure'; message: string; operateTime: string | null } | { kind: 'unknown'; note: string }
-
-export interface WaitDeps {
-  query?: (filter: { batch_id: string }, signal: AbortSignal) => Promise<unknown>
-  sleep?: (ms: number, signal: AbortSignal) => Promise<void>
-  now?: () => number
-  windowMs?: number
-}
-
-const defaultSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
-  if (signal.aborted) return resolve()
-  const t = setTimeout(done, ms)
-  function done() { clearTimeout(t); signal.removeEventListener('abort', done); resolve() }
-  signal.addEventListener('abort', done)
-})
-
-/** 轮询本项目这条记录，直到终态（成功 / 失败 / 超时）或窗口结束；只读，不重试下发 */
-export async function waitRecord(batchId: string, projectId: string, signal: AbortSignal, deps: WaitDeps = {}): Promise<RecordOutcome> {
-  const now = deps.now ?? Date.now
-  const sleep = deps.sleep ?? defaultSleep
-  const query = deps.query ?? ((f, s) => getUnifiedCtrlsRecords(f, s, RECORD_REQUEST_MS))
-  const end = now() + (deps.windowMs ?? getConfig().ctrlTimeoutMs)
-  const acct = currentAccount()
-  let last: string = RECORD_TEXT.none
-  await sleep(RECORD_FIRST_MS, signal)
-  for (;;) {
-    if (signal.aborted) return { kind: 'unknown', note: RECORD_TEXT.aborted }
-    let reply: unknown
-    let ok = false
-    try { reply = await query({ batch_id: batchId }, signal); ok = true } catch (e) {
-      if (signal.aborted) return { kind: 'unknown', note: RECORD_TEXT.aborted }
-      // 403 无权限：不再查（也不当成登录失效）
-      if (isApiError(e) && e.kind === 'forbidden') return { kind: 'unknown', note: RECORD_TEXT.forbidden }
-      last = RECORD_TEXT.readFailed
-    }
-    // 迟到的响应：离开页面或换了账号就丢弃
-    if (signal.aborted) return { kind: 'unknown', note: RECORD_TEXT.aborted }
-    if (!sameAccount(acct, currentAccount())) return { kind: 'unknown', note: RECORD_TEXT.account }
-    if (ok) {
-      const p = pickRecord(reply, batchId, projectId)
-      if (p.kind === 'many') return { kind: 'unknown', note: RECORD_TEXT.many }
-      if (p.kind === 'none') last = RECORD_TEXT.none
-      else if (p.result === 'success') return { kind: 'success', operateTime: p.operateTime }
-      else if (p.result === 'failure') return { kind: 'failure', message: p.message, operateTime: p.operateTime }
-      else if (p.result === 'timeout') return { kind: 'unknown', note: RECORD_TEXT.timeout }
-      else last = p.result === 'pending' ? RECORD_TEXT.pending : RECORD_TEXT.unrecognized
-    }
-    if (now() + RECORD_EVERY_MS > end) return { kind: 'unknown', note: last }
-    await sleep(RECORD_EVERY_MS, signal)
+/** 一个批次的全部记录（分页取完）；只认 batch_id 对得上的 */
+export async function fetchBatch(batchId: string, signal: AbortSignal, query: RecordQuery = defaultQuery): Promise<RecordRow[]> {
+  const out: RecordRow[] = []
+  for (let page = 1; page <= RECORD_MAX_PAGES; page++) {
+    const reply = await query({ page_options: { page, limit: RECORD_PAGE_SIZE }, batch_id: batchId }, signal)
+    const got = toRecordRows(reply)
+    out.push(...got.filter((r) => r.batchId === batchId))
+    const total = Number((reply as { total?: unknown } | null)?.total)
+    if (got.length < RECORD_PAGE_SIZE || (Number.isFinite(total) && page * RECORD_PAGE_SIZE >= total)) break
   }
+  return out
 }
 
-/** 下发接口返回 503（含 code 14）：批量接口对屏离线是记「失败」而不是 503，这里的 503 含义未知 → 结果未知（不是「未下发」） */
-function sendError(e: unknown): unknown {
-  if (isApiError(e) && e.kind === 'unavailable') return new ApiError('unavailable', RECORD_TEXT.sendUnavailable, { status: e.status, cause: e })
-  return e
-}
-
-/**
- * 统一控制的发送函数（替代 writeCtrl(203)）：unified-ctrls-send 只带这一个项目 → batch_id → 轮询记录 → 折算成原 203 应答的形状。
- * 成功 → { success: true, operateTime }；失败 → { success: false, msg, operateTime }（operateTime 是记录的操作时间，已转北京时间，结果卡优先显示它）（状态机按明确被拒）；其余 → 抛 timeout（状态机按应答未知，交给回读和写锁）
- */
-export function createRecordSender(deps: WaitDeps & { send?: typeof sendUnifiedCtrls } = {}): BatchSender {
-  const send = deps.send ?? sendUnifiedCtrls
-  return async (project: BatchProject, query: WriteQuery<203>, opts) => {
-    let res: { batch_id?: unknown } | null | undefined
-    try { res = await send([project], query, { beforeSend: opts.beforeSend }) } catch (e) { throw sendError(e) }
-    const batchId = typeof res?.batch_id === 'string' && res.batch_id ? res.batch_id : null
-    if (!batchId) throw new ApiError('timeout', RECORD_TEXT.noBatch)
-    const r = await waitRecord(batchId, project.id, opts.signal, deps)
-    if (r.kind === 'success') return { success: true, msg: '', operateTime: r.operateTime } as unknown as CtrlReply<203>
-    if (r.kind === 'failure') return { success: false, msg: r.message ? `${RECORD_TEXT.failed}（${r.message}）` : RECORD_TEXT.failed, operateTime: r.operateTime } as unknown as CtrlReply<203>
-    throw new ApiError('timeout', r.note)
-  }
+/** 当前账号最近的一批：先取最近一条记录，再按它的 batch_id 取整批；没有记录返回 null */
+export async function fetchLatestBatch(operatorId: string, signal: AbortSignal, query: RecordQuery = defaultQuery): Promise<{ batchId: string; rows: RecordRow[] } | null> {
+  if (!operatorId) return null
+  const first = toRecordRows(await query({ page_options: { page: 1, limit: 1 }, operator_id: operatorId }, signal))[0]
+  // 接口没按操作人过滤（返回了别人的记录）时不显示：宁可空着，也不把别的账号的批次当成自己的
+  if (!first || !first.batchId || first.operatorId !== operatorId) return null
+  return { batchId: first.batchId, rows: await fetchBatch(first.batchId, signal, query) }
 }

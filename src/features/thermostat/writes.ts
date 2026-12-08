@@ -33,7 +33,7 @@ import {
 import { getStoredProjectId } from '@/data/org/current'
 import { preflightScreen, screenBlockText, withNoReplyNote, type ScreenState } from '@/api/screenPreflight'
 import { verdictOf } from '@/api/writeLockVerify'
-import { outcomeOf } from '@/features/unified/machine'
+import { outcomeOf } from '@/api/writeOutcome'
 
 export type Stage = 'preflight' | 'sending' | 'verifying'
 export type Outcome = 'ok' | 'fail' | 'unknown'
@@ -102,7 +102,7 @@ export function clearResult(projectId: string, target: string) {
 }
 
 /**
- * 下发失败的分类：复用统一控制的 outcomeOf（src/features/unified/machine.ts，与 #24 写入口同一口径），只有确定的才算「失败」：
+ * 下发失败的分类：共用的 outcomeOf（src/api/writeOutcome.ts，与 #24 写入口同一口径），只有确定的才算「失败」：
  * - 未下发（not-sent）：写防护拦截、写消息校验不过、未登录（401，网关在转发前就拒了）、控制屏未连接（只认 503 且 gRPC code 14）；
  * - 明确被拒（rejected）：控制屏回复 success=false、网关无权限、后端参数错误。
  * 其余一律「结果未知」：超时、断网、500、回复无法解析、中止、期限到，以及不带 code 14 的 503（网关纯文本 503 等，请求可能已到

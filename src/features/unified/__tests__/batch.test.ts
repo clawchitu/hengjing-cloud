@@ -1,602 +1,448 @@
-import { MODE_UNCHANGED } from '@/api/ctrl'
-// S12b 批量控制器：逐个项目走 S12a 状态机。下发函数、回读都注入假的，不连任何接口。
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { __resetWriteLockForTests, lockOf } from '@/api/writeLock'
+// @vitest-environment jsdom
+// 统一控制的批量下发（12/8 需求）：一次请求带全部项目、按批次显示执行记录、写锁只作互斥。
+// 只注入发送函数、记录查询和时钟，不发任何请求；写锁用真的（src/api/writeLock.ts）。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/errors'
-import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '@/api/gen/ctrl200_pb.js'
-import type { ScreenState } from '@/api/screenPreflight'
-import { createUnifiedBatch, summarizeRooms, unifiedAppCode, type BatchProject, type BatchSender, type UnifiedSnapshot } from '../batch'
-import { echoMismatches } from '../rules'
-import { KEEP_FRESH, sd } from '@/api/__tests__/setDataFixtures'
+import { __resetWriteLockForTests, acquire, currentAccount, lockOf, MUTEX_PREFIX, onForceReread, OTHER_ACCOUNT_TEXT, STORAGE_PREFIX } from '@/api/writeLock'
 
-const P = (id: string, code: string, extra: Partial<BatchProject> = {}): BatchProject => ({ id, code, name: '项目' + code, programCode: 1, online: true, ...extra })
+type Account = ReturnType<typeof currentAccount>
+import { ACCOUNT_CHANGED_TEXT, createUnifiedBatch, LOGIN_ABNORMAL_TEXT, REFRESH_FAILED_TEXT, type BatchDeps, type BatchProject, type BatchSender } from '../batch'
+import { TEXT } from '../constants'
+import { LOCK_BUSY_TEXT, lockTargetOf } from '../lock'
+import type { UnifiedLogEntry } from '../log'
+import { RECORD_EVERY_MS, RECORD_FIRST_MS, RECORD_WINDOW_MS, RESULT_LABEL, type RecordFilter } from '../records'
 
-/** 假写入口：同写入口一样，先同步跑 beforeSend，不通过就不「发出」（不计入 wire） */
-function fakeWire(reply: (p: BatchProject) => Promise<{ success: boolean; msg: string }> = async () => ({ success: true, msg: '' })) {
-  const wire: string[] = []
-  const send = vi.fn<BatchSender>(async (p, _q, o) => {
-    if (!o.beforeSend()) throw new ApiError('write_blocked', '发送前复核未通过，未下发')
-    wire.push(p.id)
-    return reply(p)
-  })
-  return { send, wire }
-}
+/** 两个测试项目共用一块控制屏（真实情况）；P3 是另一块屏 */
+const P1: BatchProject = { id: 'p1', code: '240829001', name: '测试项目0829', programCode: 1, online: true, controlScreenId: 'S1' }
+const P2: BatchProject = { id: 'p2', code: '260911001', name: '测试项目0911', programCode: 1, online: true, controlScreenId: 'S1' }
+const P3: BatchProject = { id: 'p3', code: '221031001', name: '办公室', programCode: 1, online: true, controlScreenId: 'S3' }
+const POFF: BatchProject = { id: 'poff', code: '221031002', name: '离线项目', programCode: 1, online: false, controlScreenId: 'S4' }
+const P12: BatchProject = { id: 'p12', code: '260911002', name: '新风单机', programCode: 12, online: true, controlScreenId: 'S5' }
 
-function setup(projects: BatchProject[], opts: { send?: BatchSender; reads?: Record<string, UnifiedSnapshot[]>; deadlineMs?: number; realNow?: boolean } = {}) {
-  let list = projects
-  const reads = opts.reads ?? {}
-  const readBack = vi.fn(async (id: string) => reads[id]?.shift() ?? { rooms: 2, roomSwitch: 1, roomTemp: 26 })
-  const w = fakeWire()
-  const send = opts.send ? vi.fn(opts.send) : w.send
-  const batch = createUnifiedBatch({ getProjects: () => list, readBack, send, log: () => {}, deadlineMs: opts.deadlineMs, now: opts.realNow ? undefined : () => new Date('2026-11-24T10:00:00') })
-  return { batch, readBack, send, wire: w.wire, setList: (l: BatchProject[]) => { list = l } }
-}
-beforeEach(() => { __resetWriteLockForTests(() => ({ user: 'u', gen: 1 })) })
-const gated = () => { let release!: () => void; const gate = new Promise<void>((r) => { release = r }); return { gate, release } }
-
-describe('summarizeRooms（ctrl 200 → 回读快照）', () => {
-  it('全部房间一致才给值；65536 / -1 视为没读到；不一致为 null', () => {
-    expect(summarizeRooms([{ switch: 1, setTemp: sd(25.5) }, { switch: 1, setTemp: sd(25.5) }])).toEqual({ rooms: 2, roomSwitch: 1, roomTemp: 25.5, perRoom: { roomSwitch: [1, 1], roomTemp: [25.5, 25.5] } })
-    expect(summarizeRooms([{ switch: 1, setTemp: sd(25.5) }, { switch: 0, setTemp: sd(26) }])).toEqual({ rooms: 2, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [1, 0], roomTemp: [25.5, 26] } })
-    expect(summarizeRooms([{ switch: 65536, setTemp: sd(65536) }])).toEqual({ rooms: 1, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [null], roomTemp: [null] } })
-    expect(summarizeRooms([])).toEqual({ rooms: 0, roomSwitch: null, roomTemp: null, perRoom: { roomSwitch: [], roomTemp: [] } })
-  })
-
-  it('房间开关未上报（后端 11/25 答复第 1 条）：开关读数一律 null（核对时无法核对），温度照常；-100 无效、0 有效', () => {
-    const s = summarizeRooms([{ switch: 0, setTemp: sd(26) }, { switch: 1, setTemp: sd(26) }], { switchReported: false })
-    expect(s).toEqual({ rooms: 2, roomSwitch: null, roomTemp: 26, switchUnreported: true, perRoom: { roomSwitch: [null, null], roomTemp: [26, 26] } })
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }, s).map((m) => m.kind)).toEqual(['missing'])
-    expect(summarizeRooms([{ switch: 0, setTemp: sd(-100) }], { switchReported: true })).toMatchObject({ roomSwitch: 0, roomTemp: null })
-    // 开关可信时，开关读数不是 0 / 1 按没回报：203 核对记无法核对，不判未变化
-    const odd = summarizeRooms([{ switch: 2, setTemp: sd(26) }, { switch: 1, setTemp: sd(26) }], { switchReported: true })
-    expect(odd.perRoom?.roomSwitch).toEqual([null, 1])
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 0, roomTemp: -1, ...KEEP_FRESH }, { roomSwitch: null, perRoom: { roomSwitch: [null] } }).map((m) => m.kind)).toEqual(['missing'])
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }, odd).map((m) => m.kind)).toEqual(['missing'])
-  })
-
-  it('逐房间温度保留原始读数核对（不先四舍五入）：24.494 与 24.5 差 0.006 算一致', async () => {
-    const s = summarizeRooms([{ switch: 1, setTemp: sd(24.494) }])
-    expect(s.perRoom?.roomTemp).toEqual([24.494])
-    expect(s.roomTemp).toBe(24.49)
-    const { batch } = setup([P('a', '1')], { reads: { a: [{ rooms: 1, roomSwitch: 1, roomTemp: 26 }, s] } })
-    batch.prepare(['a'], { roomTemp: 24.5 })
-    expect((await batch.start()).rows[0].status).toBe('success')
-  })
-
-  it('replyOk：只有控制屏应答 success=true 才标记（进度据此显示「已下发，正在核对…」）', async () => {
-    let n = 0
-    const { batch } = setup([P('a', '1'), P('b', '2')], { send: async (_p, _q, o) => { if (!o.beforeSend()) throw new ApiError('write_blocked', 'x'); return n++ === 0 ? { success: false, msg: '设备忙' } : { success: true, msg: '' } } })
-    batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const done = await batch.start()
-    expect(done.rows.map((r) => r.replyOk)).toEqual([false, true])
-  })
-
-  it('is_connected=false 的房间不参与核对，记 offline；系统开关 / 运行模式不给键', () => {
-    const s = summarizeRooms([{ switch: 0, setTemp: sd(21.5), isConnected: false }, { switch: 1, setTemp: sd(24.5), isConnected: true }])
-    expect(s).toEqual({ rooms: 2, roomSwitch: 1, roomTemp: 24.5, offline: 1, perRoom: { roomSwitch: [1], roomTemp: [24.5] } })
-    expect('systemSwitch' in s || 'systemMode' in s).toBe(false)
-  })
+const rec = (projectId: string, result: unknown, extra: Record<string, unknown> = {}) => ({
+  id: `r-${projectId}`, batch_id: 'B1', project_id: projectId, project_name: projectId, project_code: '1', result, operate_time: '2026-12-08 01:09:00', operator_id: 'u1', ...extra,
 })
 
-describe('unifiedAppCode', () => {
-  it('演示数据的 11/21/31 在演示模式下按通用版（1）处理；真实数据原样', () => {
-    expect(unifiedAppCode(11, true)).toBe(1)
-    expect(unifiedAppCode(12, true)).toBe(12)
-    expect(unifiedAppCode(11, false)).toBe(11)
-  })
-})
+let acct: Account
+let account: string | null
 
-describe('prepare：任一项目校验不过就整体不下发', () => {
-  it('项目离线：报项目名，不回读、不下发', async () => {
-    const { batch, readBack, send } = setup([P('a', '240829001'), P('b', '260911001', { online: false })])
-    const s = batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    expect(s.phase).toBe('idle')
-    expect(s.errors).toEqual(['项目260911001：项目离线，不能下发'])
-    await batch.start()
-    expect(readBack).not.toHaveBeenCalled()
+interface Opts extends Partial<BatchDeps> {
+  /** 每次查询返回什么（最后一个一直用下去）；Error 就抛 */
+  replies?: Array<unknown | (() => unknown)>
+  projects?: BatchProject[]
+}
+function setup(o: Opts = {}) {
+  let t = 0
+  let n = 0
+  let list = o.projects ?? [P1, P2, P3, POFF, P12]
+  const sleeps: number[] = []
+  const logs: UnifiedLogEntry[] = []
+  const replies = o.replies ?? [{ records: [rec('p1', 2), rec('p2', 2), rec('p3', 2)] }]
+  const query = vi.fn(async (_f: RecordFilter) => {
+    const r = replies[Math.min(n++, replies.length - 1)]
+    const v = typeof r === 'function' ? (r as () => unknown)() : r
+    if (v instanceof Error) throw v
+    return v
+  })
+  const send = vi.fn<BatchSender>(async (ps, _q, opts) => {
+    if (!opts.beforeSend()) throw new ApiError('write_blocked', '发送前复核未通过')
+    return { batch_id: 'B1', total: ps.length }
+  })
+  const deps: BatchDeps = {
+    getProjects: () => list,
+    send,
+    query,
+    log: (e) => logs.push(e),
+    now: () => t,
+    sleep: async (ms) => { sleeps.push(ms); t += ms },
+    getAccount: () => account,
+    ...o,
+  }
+  const batch = createUnifiedBatch(deps)
+  return { batch, send: (deps.send ?? send) as typeof send, query, sleeps, logs, elapsed: () => t, setProjects: (ps: BatchProject[]) => { list = ps } }
+}
+const locked = (p: BatchProject) => lockOf(lockTargetOf(p)) !== null
+
+beforeEach(() => {
+  acct = { user: 'u1', gen: 1 }
+  account = 'u1'
+  localStorage.clear()
+  __resetWriteLockForTests(() => acct)
+})
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+describe('prepare：逐个项目校验，任一不过整体不下发', () => {
+  it('通过：停在 confirming，列出将下发的值和目标项目', () => {
+    const { batch } = setup()
+    const s = batch.prepare(['p1', 'p2', 'p1'], { roomSwitch: 1, roomTemp: 24 })
+    expect(s).toMatchObject({ phase: 'confirming', errors: [] })
+    expect(s.items).toEqual([{ label: TEXT.roomSwitch, value: TEXT.on }, { label: TEXT.roomTemp, value: '24°C' }])
+    expect(s.targets.map((x) => x.id)).toEqual(['p1', 'p2'])
+  })
+  it.each([
+    ['没选项目', [], { roomSwitch: 1 }, [TEXT.noProject]],
+    ['没有改动（全部项目同一条错误只显示一次）', ['p1', 'p2'], {}, [TEXT.noChanges]],
+    ['有离线项目', ['p1', 'poff'], { roomSwitch: 1 }, [`离线项目：${TEXT.offline}`]],
+    ['app_code 12 不能设温度', ['p12'], { roomTemp: 24 }, [TEXT.tempDisabledByApp]],
+    ['项目不在列表里', ['nope'], { roomSwitch: 1 }, [TEXT.noProject]],
+  ] as const)('%s → 不进确认', (_n, ids, draft, errors) => {
+    const { batch, send } = setup()
+    expect(batch.prepare(ids, draft)).toMatchObject({ phase: 'idle', errors })
     expect(send).not.toHaveBeenCalled()
   })
-
-  it('app_code 8 按 1（后端 12/8）：温度设定可以进确认', () => {
-    const { batch } = setup([P('a', '1', { programCode: 8 })])
-    expect(batch.prepare(['a'], { roomTemp: 25 }).phase).toBe('confirming')
+  it('同一块屏上一条下发还没结束 → 整体不下发', () => {
+    const { batch } = setup()
+    acquire(lockTargetOf(P2), '别的下发')
+    // P1 和 P2 共用一块屏：锁在 P2 名下，选 P1 也被拦
+    expect(batch.prepare(['p1', 'p3'], { roomSwitch: 1 })).toMatchObject({ phase: 'idle', errors: [`测试项目0829：${LOCK_BUSY_TEXT}`] })
   })
-
-  it.each([12])('app_code %i：温度设定被拒，房间开关可以', (code) => {
-    const { batch } = setup([P('a', '1', { programCode: code })])
-    expect(batch.prepare(['a'], { roomTemp: 25 }).errors).toEqual(['该应用类型不支持温度设定'])
-    expect(batch.prepare(['a'], { roomSwitch: 1 }).phase).toBe('confirming')
+  it('别的账号占着的锁：只给固定文案，不带锁里的信息', () => {
+    const { batch } = setup()
+    acquire(lockTargetOf(P1), '机密标签')
+    acct = { user: 'u2', gen: 5 }
+    const s = batch.prepare(['p1'], { roomSwitch: 1 })
+    expect(s.errors).toEqual([OTHER_ACCOUNT_TEXT])
+    expect(JSON.stringify(s)).not.toContain('机密标签')
   })
-
-  it('温度范围 16–30、步长 0.5', () => {
-    const { batch } = setup([P('a', '1')])
-    for (const t of [15.5, 30.5, 25.25]) expect(batch.prepare(['a'], { roomTemp: t }).phase).toBe('idle')
-    for (const t of [16, 30, 25.5]) {
-      expect(batch.prepare(['a'], { roomTemp: t }).phase).toBe('confirming')
-      batch.cancel()
-    }
-  })
-
-  it('全部「不变」：只提示一次「没有要下发的设置」', () => {
-    const { batch } = setup([P('a', '1'), P('b', '2')])
-    expect(batch.prepare(['a', 'b'], {}).errors).toEqual(['没有要下发的设置'])
-  })
-
-  it('通过后停在 confirming，给出确认弹窗要列的值；取消后不下发', async () => {
-    const { batch, send } = setup([P('a', '1')])
-    const s = batch.prepare(['a'], { systemMode: Mode.OPERATION_MODE_AUTO, roomTemp: 24.5 })
-    expect(s.phase).toBe('confirming')
-    expect(s.items).toEqual([{ label: '运行模式', value: '自动' }, { label: '房间温度', value: '24.5°C' }])
+  it('cancel：回到空闲，之后 start 不发', async () => {
+    const { batch, send } = setup()
+    batch.prepare(['p1'], { roomSwitch: 1 })
     batch.cancel()
     expect(batch.getState().phase).toBe('idle')
-    await batch.start()
+    expect(await batch.start()).toMatchObject({ kind: 'not-sent' })
     expect(send).not.toHaveBeenCalled()
   })
 })
 
-describe('start：逐个下发，三种结果，不重试', () => {
-  it('写入口拿到整个 Project；每个项目下发前后各读一次', async () => {
-    const a = P('a', '240829001'), b = P('b', '260911001')
-    const { batch, readBack, send } = setup([a, b], { reads: { a: [{ rooms: 2, roomSwitch: 0, roomTemp: 26 }, { rooms: 2, roomSwitch: 1, roomTemp: 26 }] } })
-    batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const done = await batch.start()
-    expect(send).toHaveBeenCalledTimes(2)
-    expect(send.mock.calls[0][0]).toBe(a)
-    expect(send.mock.calls[1][0]).toBe(b)
-    expect(send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })
-    expect(readBack.mock.calls.map((c) => c[0])).toEqual(['a', 'a', 'b', 'b'])
-    expect(done.phase).toBe('done')
-    expect(done.rows.map((r) => r.status)).toEqual(['success', 'success'])
-    const s = done.rows[0].state
-    expect(s.status === 'success' && [s.before, s.after]).toEqual([{ rooms: 2, roomSwitch: 0, roomTemp: 26 }, { rooms: 2, roomSwitch: 1, roomTemp: 26 }])
-    expect(done.rows[0].at).toBe('2026-11-24 10:00:00')
+describe('start：一次请求带全部已选项目', () => {
+  it('只发一次，带全部项目和同一份指令；结果是这一批的执行记录', async () => {
+    const { batch, send, query } = setup()
+    batch.prepare(['p1', 'p2', 'p3'], { systemSwitch: 1, roomTemp: 24 })
+    const r = await batch.start()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0].map((p) => p.id)).toEqual(['p1', 'p2', 'p3'])
+    expect(send.mock.calls[0][1]).toMatchObject({ systemSwitch: 1, systemMode: 0, roomSwitch: -1, roomTemp: 24 })
+    expect(r).toMatchObject({ kind: 'sent', batchId: 'B1' })
+    if (r.kind === 'sent') expect(r.rows.map((x) => [x.projectId, RESULT_LABEL[x.result as 'success']])).toEqual([['p1', '成功'], ['p2', '成功'], ['p3', '成功']])
+    expect(query.mock.calls[0][0]).toMatchObject({ batch_id: 'B1' })
+    expect(batch.getState()).toMatchObject({ phase: 'idle', batchId: 'B1', notice: null })
+    expect(batch.getState().rows).toHaveLength(3)
   })
-
-  it('运行模式 -1 不在枚举里：prepare 按无效拒绝，不下发（#60 回归：传 -1 后端报 unknown enum、504）', async () => {
-    const { batch, send } = setup([P('a', '240829001')])
-    expect(batch.prepare(['a'], { systemMode: -1 as never, roomSwitch: 1 }).phase).not.toBe('confirming')
+  it('重复调用 start 返回同一个 Promise，不会发第二次', async () => {
+    const { batch, send } = setup()
+    batch.prepare(['p3'], { roomSwitch: 0 })
+    const a = batch.start()
+    const b = batch.start()
+    expect(a).toBe(b)
+    await a
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+  it('发送中、等结果时不能再 prepare', async () => {
+    let seen = ''
+    const { batch } = setup({ replies: [() => { seen = batch.prepare(['p3'], { roomSwitch: 1 }).phase; return { records: [rec('p3', 2)] } }] })
+    batch.prepare(['p3'], { roomSwitch: 0 })
     await batch.start()
+    expect(seen).toBe('waiting')
+  })
+})
+
+describe('执行记录轮询：到没有「等待中」或满 35 秒', () => {
+  it('1 秒后查第一次，之后每 2.5 秒；等待中 → 成功 / 失败就停', async () => {
+    const { batch, query, sleeps } = setup({ replies: [
+      { records: [rec('p1', 1), rec('p3', 1)] },
+      { records: [rec('p1', 2), rec('p3', 1)] },
+      { records: [rec('p1', 2), rec('p3', 3, { message: '控制屏未连接' })] },
+    ] })
+    const seen: string[] = []
+    batch.subscribe(() => { const s = batch.getState(); if (s.rows) seen.push(s.rows.map((r) => r.result).join(',')) })
+    batch.prepare(['p1', 'p3'], { roomSwitch: 1 })
+    const r = await batch.start()
+    expect(query).toHaveBeenCalledTimes(3)
+    expect(sleeps).toEqual([RECORD_FIRST_MS, RECORD_EVERY_MS, RECORD_EVERY_MS])
+    expect([...new Set(seen)]).toEqual(['pending,pending', 'success,pending', 'success,failure'])
+    if (r.kind !== 'sent') throw new Error('应为 sent')
+    expect(r.rows[1]).toMatchObject({ result: 'failure', message: '控制屏未连接' })
+  })
+  it('一直等待中：35 秒到了就停，记录照原样（还是等待中）', async () => {
+    const { batch, elapsed } = setup({ replies: [{ records: [rec('p3', 1)] }] })
+    batch.prepare(['p3'], { roomSwitch: 1 })
+    const r = await batch.start()
+    expect(elapsed()).toBeLessThanOrEqual(RECORD_WINDOW_MS)
+    expect(elapsed()).toBeGreaterThan(RECORD_WINDOW_MS - RECORD_EVERY_MS)
+    expect(r).toMatchObject({ kind: 'sent', rows: [{ result: 'pending' }] })
+    expect(batch.getState().phase).toBe('idle')
+  })
+  it('记录还没写全（条数少于项目数）：接着查，不提前停', async () => {
+    const { batch, query } = setup({ replies: [{ records: [rec('p1', 2)] }, { records: [rec('p1', 2), rec('p3', 2)] }] })
+    batch.prepare(['p1', 'p3'], { roomSwitch: 1 })
+    await batch.start()
+    expect(query).toHaveBeenCalledTimes(2)
+  })
+  it('超时（4）是终态：照记录显示，不再等', async () => {
+    const { batch, query } = setup({ replies: [{ records: [rec('p3', 4, { message: '控制屏 30 秒内未回调' })] }] })
+    batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await batch.start()).toMatchObject({ kind: 'sent', rows: [{ result: 'timeout', message: '控制屏 30 秒内未回调' }] })
+    expect(query).toHaveBeenCalledTimes(1)
+  })
+  it('记录查询一直失败：到 35 秒停，如实提示「执行记录查询失败」', async () => {
+    const { batch } = setup({ replies: [new ApiError('server', 'x', { status: 500 })] })
+    batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await batch.start()).toMatchObject({ kind: 'sent', rows: [] })
+    expect(batch.getState()).toMatchObject({ notice: TEXT.recordsFailed, rows: null, batchId: 'B1' })
+  })
+  it('查询失败一次后恢复：提示不留', async () => {
+    const { batch } = setup({ replies: [new Error('x'), { records: [rec('p3', 2)] }] })
+    batch.prepare(['p3'], { roomSwitch: 1 })
+    await batch.start()
+    expect(batch.getState()).toMatchObject({ notice: null, rows: [{ result: 'success' }] })
+  })
+  it('轮询途中换了账号：这一批不再显示（不把记录给别的账号看）', async () => {
+    const { batch } = setup({ replies: [{ records: [rec('p3', 1)] }, () => { account = 'u2'; return { records: [rec('p3', 2)] } }] })
+    batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await batch.start()).toMatchObject({ kind: 'sent', rows: [] })
+    expect(batch.getState()).toMatchObject({ rows: null, batchId: null })
+  })
+})
+
+describe('写锁只作互斥', () => {
+  it('同一批里同一块屏出现两次：不自己锁自己，照常发出；等结果期间锁着，结束后放开并发强制重读', async () => {
+    const reread = vi.fn()
+    let during: boolean[] = []
+    const { batch, send } = setup({ replies: [() => { during = [locked(P1), locked(P2), locked(P3)]; return { records: [rec('p1', 2), rec('p2', 2), rec('p3', 2)] } }] })
+    onForceReread(reread)
+    batch.prepare(['p1', 'p2', 'p3'], { roomSwitch: 1 })
+    expect((await batch.start()).kind).toBe('sent')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(during).toEqual([true, true, true])
+    expect([locked(P1), locked(P2), locked(P3)]).toEqual([false, false, false])
+    // 三个项目各放一次（P2 和 P1 共用屏，它那把锁只占自己的项目键）
+    expect(reread.mock.calls.map((c) => c[0].projectId).sort()).toEqual(['p1', 'p2', 'p3'])
+  })
+  it('同批两个项目共用屏、但第二个项目另有自己的 DTU，且它被别的下发占着：整批不发（第 1 轮评审）', async () => {
+    const A: BatchProject = { ...P1, dtuId: 'D1' }
+    const B: BatchProject = { ...P2, dtuId: 'D2' }
+    const { batch, send } = setup({ projects: [A, B], refreshProjects: async () => { acquire({ id: 'other', dtuId: 'D2' }, '别的下发'); return [A, B] } })
+    batch.prepare(['p1', 'p2'], { roomSwitch: 1 })
+    expect(await batch.start()).toEqual({ kind: 'not-sent', reason: `${LOCK_BUSY_TEXT}（测试项目0911）` })
     expect(send).not.toHaveBeenCalled()
+    // 已取的（A 的屏）放回
+    expect(lockOf('screen:S1')).toBeNull()
+    expect(lockOf('dtu:D2')).toMatchObject({ projectId: 'other' })
   })
-
-  it('运行模式 0（OPERATION_MODE_NONE）就是「不变」：只开房间照常下发，运行模式线上为 0', async () => {
-    const { batch, send } = setup([P('a', '240829001')])
-    expect(batch.prepare(['a'], { systemMode: 0 as never, roomSwitch: 1 }).phase).toBe('confirming')
-    await batch.start()
-    expect(send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })
-  })
-
-  it('控制屏拒绝 → 失败，只发一次，不重试；下一个项目照常', async () => {
-    let n = 0
-    const { batch, send } = setup([P('a', '1'), P('b', '2')], { send: async () => (n++ === 0 ? { success: false, msg: '设备忙' } : { success: true, msg: '' }) })
-    batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const done = await batch.start()
-    expect(send).toHaveBeenCalledTimes(2)
-    expect(done.rows.map((r) => r.status)).toEqual(['failure', 'success'])
-    // 再调 start 不会重发
-    await batch.start()
-    expect(send).toHaveBeenCalledTimes(2)
-  })
-
-  it('超时且回读不一致 → 结果未知（unknown），不重试', async () => {
-    const { batch, send } = setup([P('a', '1')], {
-      send: async () => { throw new ApiError('timeout', '请求超时') },
-      reads: { a: [{ rooms: 1, roomSwitch: 1, roomTemp: 26 }, { rooms: 1, roomSwitch: 1, roomTemp: 26 }] },
-    })
-    batch.prepare(['a'], { roomTemp: 22 })
-    const done = await batch.start()
+  it('同批两个项目共用屏、第二个项目自己的 DTU 没被占：照常发，等结果期间它的 DTU 和项目键也锁着', async () => {
+    const A: BatchProject = { ...P1, dtuId: 'D1' }
+    const B: BatchProject = { ...P2, dtuId: 'D2' }
+    let during: unknown[] = []
+    const { batch, send } = setup({ projects: [A, B], replies: [() => { during = ['screen:S1', 'dtu:D1', 'project:p1', 'dtu:D2', 'project:p2'].map((k) => lockOf(k) !== null); return { records: [rec('p1', 2), rec('p2', 2)] } }] })
+    batch.prepare(['p1', 'p2'], { roomSwitch: 1 })
+    expect((await batch.start()).kind).toBe('sent')
     expect(send).toHaveBeenCalledTimes(1)
-    expect(done.rows[0].status).toBe('unknown')
-    expect(done.rows[0].state.status === 'unknown' && done.rows[0].state.error).toBe('已下发，结果未知，请刷新查看')
+    expect(during).toEqual([true, true, true, true, true])
+    expect(lockOf('dtu:D2')).toBeNull()
   })
-
-  it('确认后项目离线了 → 该项目未下发；其他照常', async () => {
-    const a = P('a', '1'), b = P('b', '2')
-    const t = setup([a, b])
-    t.batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    t.setList([{ ...a, online: false }, b])
-    const done = await t.batch.start()
-    expect(t.send).toHaveBeenCalledTimes(1)
-    expect(t.send.mock.calls[0][0].id).toBe('b')
-    expect(done.rows.map((r) => r.status)).toEqual(['not-sent', 'success'])
+  it('等结果期间锁落盘（互斥锁的前缀，不带核对数据），刷新页面也还锁着；这一批结束后记录删掉（第 1 轮评审）', async () => {
+    let keys: string[] = []
+    let raw: Record<string, unknown> = {}
+    const { batch } = setup({ replies: [() => { keys = Object.keys(localStorage); raw = JSON.parse(localStorage.getItem(MUTEX_PREFIX + 'screen:S3')!); return { records: [rec('p3', 2)] } }] })
+    batch.prepare(['p3'], { roomSwitch: 1 })
+    await batch.start()
+    expect(keys).toEqual([MUTEX_PREFIX + 'screen:S3'])
+    expect(keys.some((k) => k.startsWith(STORAGE_PREFIX))).toBe(false)
+    expect(raw).toMatchObject({ keys: ['screen:S3', 'project:p3'], projectId: 'p3', userId: 'u1' })
+    expect((raw.until as number) - (raw.sentAt as number)).toBe(RECORD_WINDOW_MS)
+    expect(Object.keys(raw)).not.toContain('target')
+    expect(Object.keys(localStorage)).toEqual([])
   })
-
-  it('项目 code 变了 → 写入口不会拿到旧项目（本地拦截，没发出）', async () => {
-    const a = P('a', '240829001')
-    let release!: () => void
-    const gate = new Promise<void>((r) => { release = r })
-    const t = setup([a])
-    t.readBack.mockImplementationOnce(async () => { await gate; return { rooms: 1, roomSwitch: 0, roomTemp: 26 } })
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    const p = t.batch.start()
-    t.setList([{ ...a, code: '999' }])
-    release()
-    const done = await p
-    expect(t.send).not.toHaveBeenCalled()
-    expect(done.rows[0].status).toBe('not-sent')
+  it('发送没有应答时锁同样落盘，页面卸载后记录还在（刷新也不能再发）', async () => {
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { o.beforeSend(); throw new ApiError('timeout', '请求超时') })
+    let h: ReturnType<typeof setup>
+    let keys: string[] = []
+    // 等待窗口期间页面卸载
+    h = setup({ send, sleep: async () => { keys = Object.keys(localStorage); h.batch.abort() } })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    await h.batch.start()
+    expect(keys).toEqual([MUTEX_PREFIX + 'screen:S3'])
+    expect(Object.keys(localStorage)).toEqual([MUTEX_PREFIX + 'screen:S3'])
+    expect(locked(P3)).toBe(true)
   })
-
-  it('页面卸载（abort）：后面的项目不再下发', async () => {
-    let release!: () => void
-    const gate = new Promise<void>((r) => { release = r })
-    const t = setup([P('a', '1'), P('b', '2')])
-    t.readBack.mockImplementationOnce(async () => { await gate; return { rooms: 1, roomSwitch: 0, roomTemp: 26 } })
-    t.batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const p = t.batch.start()
-    t.batch.abort()
-    release()
-    const done = await p
-    expect(t.send).not.toHaveBeenCalled()
-    expect(done.rows.map((r) => r.status)).toEqual(['not-sent', 'not-sent'])
+  it('确认之后、发送之前屏被别的下发占了：整批不发，已取的锁放回', async () => {
+    const { batch, send } = setup({ refreshProjects: async () => { acquire(lockTargetOf(P1), '别的下发'); return [P1, P2, P3] } })
+    batch.prepare(['p3', 'p1'], { roomSwitch: 1 })
+    expect(await batch.start()).toEqual({ kind: 'not-sent', reason: `${LOCK_BUSY_TEXT}（测试项目0829）` })
+    expect(send).not.toHaveBeenCalled()
+    expect(locked(P3)).toBe(false)
+    expect(locked(P1)).toBe(true)
   })
-
-  it('截止时：已发出未回应的立即标「已下发，结果未知」，没发出的标「未下发（超时）」，不再等；截止后绝不再发写', async () => {
-    const hang = gated()
-    const projects = [P('a', '1'), P('b', '2'), P('c', '3')]
-    let sentA = false
-    const send = vi.fn<BatchSender>(async (p, _q, o) => {
-      if (!o.beforeSend()) throw new ApiError('write_blocked', 'x')
-      if (p.id === 'a') { sentA = true; await hang.gate; return { success: true, msg: '' } }
-      return { success: true, msg: '' }
-    })
-    const t = setup(projects, { send, deadlineMs: 60, realNow: true })
-    t.batch.prepare(['a', 'b', 'c'], { roomSwitch: 1 })
-    const t0 = Date.now()
-    const done = await t.batch.start() // a 的 203 一直不回
-    expect(Date.now() - t0).toBeLessThan(1000)
-    expect(sentA).toBe(true)
-    expect(done.phase).toBe('done')
-    expect(done.rows.map((r) => r.status)).toEqual(['unknown', 'not-sent', 'not-sent'])
-    expect(done.rows[0].note).toMatch(/已下发，结果未知/)
-    expect(done.rows[1].note).toMatch(/未下发（超时）/)
-    // a 迟到的应答不改结果；b、c 不会再发
-    hang.release()
-    await new Promise((r) => setTimeout(r, 50))
-    expect(send).toHaveBeenCalledTimes(1)
-    expect(t.batch.getState().rows.map((r) => r.status)).toEqual(['unknown', 'not-sent', 'not-sent'])
+  it('一直等待中：35 秒到了放锁', async () => {
+    const { batch } = setup({ replies: [{ records: [rec('p3', 1)] }] })
+    batch.prepare(['p3'], { roomSwitch: 1 })
+    await batch.start()
+    expect(locked(P3)).toBe(false)
   })
+})
 
-  it('截止时还在下发前读取（或等令牌续期）的项目：之后 beforeSend 拒绝，不发写', async () => {
-    const slow = gated()
-    const t = setup([P('a', '1')], { deadlineMs: 40, realNow: true })
-    t.readBack.mockImplementationOnce(async () => { await slow.gate; return { rooms: 1, roomSwitch: 0, roomTemp: 26 } })
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(done.rows[0].status).toBe('not-sent')
-    slow.release()
-    await new Promise((r) => setTimeout(r, 50))
-    expect(t.wire).toEqual([])
-  })
-
-  it('截止时写入口已调用、还在等令牌续期：截止后才跑 beforeSend → 拒绝，不发写，标「未下发（超时）」', async () => {
-    const token = gated()
-    const wire: string[] = []
-    const verdicts: boolean[] = []
-    const send = vi.fn<BatchSender>(async (_p, _q, o) => {
-      await token.gate
-      const ok = o.beforeSend(); verdicts.push(ok)
-      if (!ok) throw new ApiError('write_blocked', 'x')
-      wire.push('a'); return { success: true, msg: '' }
-    })
-    const t = setup([P('a', '1')], { send, deadlineMs: 40, realNow: true })
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(done.rows[0].status).toBe('not-sent')
-    expect(done.rows[0].note).toMatch(/未下发（超时）/)
-    token.release()
-    await new Promise((r) => setTimeout(r, 30))
-    expect(verdicts).toEqual([false])
-    expect(wire).toEqual([])
-  })
-
-  it('beforeSend 自己核对截止时间：截止已过但截止定时器还没触发时也拒绝', async () => {
-    const token = gated()
-    let t = 0
-    const wire: string[] = []
-    const projects = [P('a', '1')]
-    const send = vi.fn<BatchSender>(async (_p, _q, o) => { await token.gate; if (!o.beforeSend()) throw new ApiError('write_blocked', 'x'); wire.push('a'); return { success: true, msg: '' } })
-    const batch = createUnifiedBatch({ getProjects: () => projects, readBack: async () => ({ rooms: 1, roomSwitch: 0, roomTemp: 26 }), send, log: () => {}, now: () => new Date(t), deadlineMs: 35_000 })
-    batch.prepare(['a'], { roomSwitch: 1 })
-    const p = batch.start()
-    await vi.waitFor(() => expect(send).toHaveBeenCalled())
-    t = 35_000 // 时钟已过截止（真实定时器 35 秒后才会触发）
-    token.release()
-    const done = await p
-    expect(wire).toEqual([])
-    const st = done.rows[0].state
-    expect(st.status === 'failure' && st.outcome).toBe('not-sent')
-  })
-
-  it('旧批次里超时标「未下发」的写请求，不能借下一批的截止时间放行；它还没结算时同屏写锁拦住下一批（未下发），结算后放锁', async () => {
-    const token = gated()
-    const wire: string[] = []
-    let n = 0
-    const send = vi.fn<BatchSender>(async (_p, _q, o) => {
-      const tag = `batch${++n}:a`
-      if (n === 1) await token.gate
-      if (!o.beforeSend()) throw new ApiError('write_blocked', 'x')
-      wire.push(tag); return { success: true, msg: '' }
-    })
-    const t = setup([P('a', '1')], { send, deadlineMs: 40, realNow: true })
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    await t.batch.start()
-    t.batch.reset()
-    // 旧批次的写 Promise 没结算前锁不放：第二批在 prepare 就按「上一条下发还在处理中」整体不下发
-    const s2 = t.batch.prepare(['a'], { roomSwitch: 0 })
-    expect(s2.phase).toBe('idle')
-    expect(s2.errors.join()).toContain('上一条下发还在处理中')
-    const p2 = t.batch.start()
-    token.release()
-    await p2
-    await new Promise((r) => setTimeout(r, 30))
-    // 旧批次那条也不会借第二批放行；结算后锁放开
-    expect(wire).toEqual([])
-    expect(lockOf({ id: 'a' })).toBeNull()
-  })
-
+describe('发送本身的结果', () => {
   it.each([
-    ['成功（只算已下发，回读没完成 → 结果未知）', { success: true, msg: '' }, 'unknown'],
-    ['明确拒绝', { success: false, msg: '设备忙' }, 'failure'],
-  ] as const)('截止时 203 已%s、只是下发后回读没完成', async (_n, reply, status) => {
-    const slow = gated()
-    let reads = 0
-    const t = setup([P('a', '1')], { send: async (_p, _q, o) => { if (!o.beforeSend()) throw new ApiError('write_blocked', 'x'); return reply }, deadlineMs: 60, realNow: true })
-    t.readBack.mockImplementation(async () => { if (reads++ === 1) await slow.gate; return { rooms: 1, roomSwitch: 0, roomTemp: 26 } })
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(done.rows[0].status).toBe(status)
-    expect(done.rows[0].note).toMatch(/回读在 35 秒截止前未完成/)
-    slow.release()
+    ['超时', new ApiError('timeout', '请求超时')],
+    ['断网', new ApiError('network', '网络错误')],
+    ['500', new ApiError('server', 'x', { status: 500 })],
+    ['503（批量接口的 503 含义不明，不当成没发）', new ApiError('unavailable', 'x', { status: 503, code: 14 })],
+    ['非 ApiError', new Error('boom')],
+  ])('%s → 没有应答：不重发，如实提示，锁保持到 35 秒', async (_n, err) => {
+    let lockedWhileWaiting = false
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { o.beforeSend(); throw err })
+    const h = setup({ send, sleep: async () => { lockedWhileWaiting = locked(P3) } })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    const seen: Array<string | null> = []
+    h.batch.subscribe(() => seen.push(h.batch.getState().notice))
+    expect(await h.batch.start()).toEqual({ kind: 'no-reply' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(seen).toContain(TEXT.noReply)
+    expect(h.batch.getState().notice).toBe(TEXT.noReply)
+    expect(lockedWhileWaiting).toBe(true)
+    expect(h.query).not.toHaveBeenCalled()
+    expect(locked(P3)).toBe(false)
   })
-
-  it('下发前读到房间都关着、这次又要设温度：照发（后端 11/25 答复第 16 条，不再拦）；同时开房间也照发', async () => {
-    const t = setup([P('a', '1')], { reads: { a: [{ rooms: 2, roomSwitch: 0, roomTemp: 26 }] } })
-    t.batch.prepare(['a'], { roomTemp: 24 })
-    await t.batch.start()
-    expect(t.wire).toEqual(['a'])
-    // 换一个项目（第一条的写锁要到核对一致或到期才放）
-    const t2 = setup([P('b', '2')], { reads: { b: [{ rooms: 2, roomSwitch: 0, roomTemp: 26 }] } })
-    t2.batch.prepare(['b'], { roomSwitch: 1, roomTemp: 24 })
-    await t2.batch.start()
-    expect(t2.wire).toEqual(['b'])
+  it('200 但没有批次号 → 同样按没有应答', async () => {
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { o.beforeSend(); return {} })
+    const h = setup({ send })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'no-reply' })
   })
-
-  it('确认后强制刷新一次项目列表：最新结果里离线 → 不下发；每批只拉一次', async () => {
-    const a = P('a', '1'), b = P('b', '2')
-    const refresh = vi.fn(async () => [{ ...a, online: false }, b])
-    const w = fakeWire()
-    const batch = createUnifiedBatch({ getProjects: () => [a, b], readBack: async () => ({ rooms: 1, roomSwitch: 1, roomTemp: 26 }), send: w.send, log: () => {}, refreshProjects: refresh })
-    batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const done = await batch.start()
-    expect(refresh).toHaveBeenCalledTimes(1)
-    expect(w.wire).toEqual(['b'])
-    expect(done.rows.map((r) => r.status)).toEqual(['not-sent', 'success'])
+  it.each([
+    ['403', new ApiError('forbidden', '没有权限', { status: 403 })],
+    ['400', new ApiError('bad_request', '参数错误', { status: 400 })],
+  ])('%s → 后端明确拒绝：立刻放锁，不查记录', async (_n, err) => {
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { o.beforeSend(); throw err })
+    const h = setup({ send })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'rejected', reason: err.message })
+    await Promise.resolve()
+    expect(locked(P3)).toBe(false)
+    expect(h.query).not.toHaveBeenCalled()
+    expect(h.batch.getState()).toMatchObject({ phase: 'idle', notice: null })
   })
-
-  it('刷新项目列表失败：整批不下发、不回读', async () => {
-    const readBack = vi.fn(async () => ({ rooms: 1, roomSwitch: 0, roomTemp: 26 }))
-    const w = fakeWire()
-    const batch = createUnifiedBatch({ getProjects: () => [P('a', '1')], readBack, send: w.send, log: () => {}, refreshProjects: async () => { throw new Error('503') } })
-    batch.prepare(['a'], { roomSwitch: 1 })
-    const done = await batch.start()
-    expect(w.wire).toEqual([])
-    expect(readBack).not.toHaveBeenCalled()
-    expect(done.rows[0].status).toBe('not-sent')
-    expect(done.rows[0].note).toMatch(/刷新项目在线状态失败/)
+  it.each([
+    ['写防护拦截（发出前）', new ApiError('write_blocked', '项目不在下发名单内：221031001')],
+    ['未登录（401）', new ApiError('unauthenticated', '登录状态已更新，请重新下发', { status: 401 })],
+  ])('%s → 未下发：放锁', async (_n, err) => {
+    const send = vi.fn<BatchSender>(async () => { throw err })
+    const h = setup({ send })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason: err.message })
+    expect(locked(P3)).toBe(false)
+    expect(h.query).not.toHaveBeenCalled()
   })
-
-  it('账号绑定：确认后等令牌续期期间换了账号 → 不发写', async () => {
-    const token = gated()
-    let acct = 'u1'
-    const wire: string[] = []
-    const send = vi.fn<BatchSender>(async (_p, _q, o) => { await token.gate; if (!o.beforeSend()) throw new ApiError('write_blocked', 'x'); wire.push('a'); return { success: true, msg: '' } })
-    const batch = createUnifiedBatch({ getProjects: () => [P('a', '1')], readBack: async () => ({ rooms: 1, roomSwitch: 0, roomTemp: 26 }), send, log: () => {}, getAccount: () => acct })
-    batch.prepare(['a'], { roomSwitch: 1 })
-    const p = batch.start()
-    await vi.waitFor(() => expect(send).toHaveBeenCalled())
-    acct = 'u2'
-    token.release()
-    await p
-    expect(wire).toEqual([])
-    // 账号没变则照发
-    acct = 'u1'
-    batch.reset(); batch.prepare(['a'], { roomSwitch: 1 })
-    const p2 = batch.start(); token.release(); await p2
-    expect(wire).toEqual(['a'])
-  })
-
-  it('取消信号：beforeSend 最先检查，页面卸载（abort）后信号已中止', async () => {
-    const token = gated()
-    let sig!: AbortSignal
-    const verdicts: boolean[] = []
-    const send = vi.fn<BatchSender>(async (_p, _q, o) => { sig = o.signal; await token.gate; verdicts.push(o.beforeSend()); throw new ApiError('write_blocked', 'x') })
-    const batch = createUnifiedBatch({ getProjects: () => [P('a', '1')], readBack: async () => ({ rooms: 1, roomSwitch: 0, roomTemp: 26 }), send, log: () => {} })
-    batch.prepare(['a'], { roomSwitch: 1 })
-    const p = batch.start()
-    await vi.waitFor(() => expect(send).toHaveBeenCalled())
-    batch.abort()
-    expect(sig.aborted).toBe(true)
-    token.release()
-    await p
-    expect(verdicts).toEqual([false])
-  })
-
-  it('beforeSend：等令牌续期期间项目离线 / 页面卸载 → 不发写', async () => {
-    for (const how of ['offline', 'unmount'] as const) {
-      const token = gated()
-      const a = P('a', '1')
-      let list = [a]
-      const wire: string[] = []
-      const send = vi.fn<BatchSender>(async (_p, _q, o) => {
-        await token.gate // 模拟写入口在等令牌续期
-        if (!o.beforeSend()) throw new ApiError('write_blocked', 'x')
-        wire.push('a')
-        return { success: true, msg: '' }
-      })
-      const batch = createUnifiedBatch({ getProjects: () => list, readBack: async () => ({ rooms: 1, roomSwitch: 0, roomTemp: 26 }), send, log: () => {} })
-      batch.prepare(['a'], { roomSwitch: 1 })
-      const p = batch.start()
-      await vi.waitFor(() => expect(send).toHaveBeenCalled())
-      if (how === 'offline') list = [{ ...a, online: false }]
-      else batch.abort()
-      token.release()
-      const done = await p
-      expect(wire, how).toEqual([])
-      // 写入口拦下：失败（未执行）；页面卸载时则是没开始发就终止
-      const st = done.rows[0].state
-      expect(st.status === 'failure' && st.outcome, how).toBe('not-sent')
-    }
-  })
-
-  it('运行中重复 start 返回同一个 Promise；运行中 prepare 无效', async () => {
-    const t = setup([P('a', '1')])
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    const p1 = t.batch.start()
-    expect(t.batch.start()).toBe(p1)
-    expect(t.batch.prepare(['a'], { roomSwitch: 0 }).phase).toBe('running')
-    await p1
-    expect(t.send).toHaveBeenCalledTimes(1)
+  it('发送函数同步抛错也按未下发处理', async () => {
+    const send = vi.fn<BatchSender>(() => { throw new ApiError('write_blocked', '写消息不合规') })
+    const h = setup({ send })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason: '写消息不合规' })
+    expect(locked(P3)).toBe(false)
   })
 })
 
-describe('下发前控制屏实时预检（ctrl 205，赤兔 11/25）', () => {
-  const make = (projects: BatchProject[], screen: (id: string, signal: AbortSignal) => Promise<ScreenState>) => {
-    const readBack = vi.fn(async () => ({ rooms: 2, roomSwitch: 1, roomTemp: 26 }))
-    const w = fakeWire()
-    const sc = vi.fn(screen)
-    const batch = createUnifiedBatch({ getProjects: () => projects, readBack, send: w.send, log: () => {}, screen: sc, now: () => new Date('2026-11-24T10:00:00') })
-    return { batch, readBack, send: w.send, wire: w.wire, screen: sc }
-  }
-  it('离线项目：不取锁、不读、不发，标「未下发（控制屏未连接）」、可重试；在线的照常发，整批不受影响', async () => {
-    const a = P('a', '240829001'), b = P('b', '260911001')
-    const t = make([a, b], async (id) => (id === 'a' ? 'offline' : 'online'))
-    t.batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(t.screen.mock.calls.map((c) => c[0])).toEqual(['a', 'b'])
-    expect(t.wire).toEqual(['b'])
-    expect(t.readBack.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['b', 'b'])
-    expect(done.rows.map((r) => [r.status, r.note, r.retry])).toEqual([['not-sent', '未下发（控制屏未连接），可重新勾选下发', true], ['success', undefined, undefined]])
-    expect(lockOf(a)).toBeNull()
+describe('发送前复核：不过就整批不发', () => {
+  it('确认后刷新项目列表失败', async () => {
+    const h = setup({ refreshProjects: async () => { throw new Error('x') } })
+    h.batch.prepare(['p1', 'p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason: REFRESH_FAILED_TEXT })
+    expect(h.send).not.toHaveBeenCalled()
   })
-  it('两次都超时、预检抛错同样按未下发，文案分开（S13 P2）；全部没通过 → 0 个写请求', async () => {
-    const t = make([P('a', '240829001'), P('b', '260911001')], async (id) => { if (id === 'a') return 'timeout'; throw new Error('x') })
-    t.batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(t.send).not.toHaveBeenCalled()
-    expect(t.screen.mock.calls.map((c) => c[0])).toEqual(['a', 'b', 'a']) // 只有超时的 a 重查一次，抛错的 b 不重查
-    expect(done.rows.map((r) => [r.status, r.note, r.retry])).toEqual([
-      ['not-sent', '控制屏在线检查超时，未下发，请重试', true],
-      ['not-sent', '控制屏在线检查失败，未下发，请重试', true],
-    ])
+  it.each([
+    ['有项目离线了', [P1, { ...P3, online: false }], `办公室：${TEXT.offline}`],
+    ['有项目不见了', [P1], `办公室：${TEXT.projectChanged}`],
+    ['项目编号变了', [P1, { ...P3, code: '999' }], `办公室：${TEXT.projectChanged}`],
+    ['app_code 变成 12（不能设温度）', [P1, { ...P3, programCode: 12 }], `办公室：${TEXT.tempDisabledByApp}`],
+  ])('%s', async (_n, fresh, reason) => {
+    const h = setup({ refreshProjects: async () => fresh })
+    h.batch.prepare(['p1', 'p3'], { roomSwitch: 1, roomTemp: 24 })
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason })
+    expect(h.send).not.toHaveBeenCalled()
+    expect([locked(P1), locked(P3)]).toEqual([false, false])
   })
-  it('第一次超时、重查在线 → 放行，203 只发一次（S13 P2）', async () => {
-    const n = new Map<string, number>()
-    const a = P('a', '240829001')
-    const t = make([a], async (id) => { n.set(id, (n.get(id) ?? 0) + 1); return n.get(id) === 1 ? 'timeout' : 'online' })
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(t.screen).toHaveBeenCalledTimes(2)
-    expect(t.wire).toEqual(['a'])
-    expect(t.send).toHaveBeenCalledTimes(1)
-    expect(done.rows[0].status).toBe('success')
+  it('发给写入口的是刷新后的项目对象', async () => {
+    const fresh = [{ ...P3, name: '办公室（新）' }]
+    const h = setup({ refreshProjects: async () => fresh })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    await h.batch.start()
+    expect(h.send.mock.calls[0][0][0]).toBe(fresh[0])
   })
-  it('503 不重查，标「控制屏未连接」', async () => {
-    const t = make([P('a', '240829001')], async () => 'offline')
-    t.batch.prepare(['a'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(t.screen).toHaveBeenCalledTimes(1)
-    expect(done.rows[0].note).toBe('未下发（控制屏未连接），可重新勾选下发')
+  it('确认时取不到账号 → 不发', async () => {
+    const h = setup()
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    account = null
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason: LOGIN_ABNORMAL_TEXT })
+    expect(h.send).not.toHaveBeenCalled()
   })
-  it('重查只针对超时的项目、并行：3 个项目 2 个 5 秒超时 → 两个重查在第 5 秒同时发出，第 10 秒都有结论', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    try {
-      const at: Array<[string, number]> = []
-      const t0 = Date.now()
-      const cnt = new Map<string, number>()
-      const readBack = vi.fn(async () => ({ rooms: 2, roomSwitch: 1, roomTemp: 26 }))
-      const w = fakeWire()
-      const sc = vi.fn((id: string) => {
-        at.push([id, Date.now() - t0])
-        const k = (cnt.get(id) ?? 0) + 1; cnt.set(id, k)
-        if (id === 'ok') return Promise.resolve<ScreenState>('online')
-        return new Promise<ScreenState>((r) => setTimeout(() => r(k === 1 ? 'timeout' : 'online'), 5_000))
-      })
-      const projects = [P('s1', '240829001'), P('s2', '240829002'), P('ok', '260911001')]
-      const batch = createUnifiedBatch({ getProjects: () => projects, readBack, send: w.send, log: () => {}, screen: sc })
-      batch.prepare(['s1', 's2', 'ok'], { roomSwitch: 1 })
-      const run = batch.start()
-      await vi.advanceTimersByTimeAsync(10_100)
-      const done = await run
-      expect(at).toEqual([['s1', 0], ['s2', 0], ['ok', 0], ['s1', 5_000], ['s2', 5_000]])
-      expect(w.wire).toEqual(['s1', 's2', 'ok'])
-      expect(done.rows.every((r) => r.status === 'success')).toBe(true)
-    } finally { vi.useRealTimers() }
+  it('确认之后、发出之前换了账号 → beforeSend 拦下', async () => {
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { account = 'u2'; if (!o.beforeSend()) throw new ApiError('write_blocked', 'x'); return { batch_id: 'B1' } })
+    const h = setup({ send })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason: ACCOUNT_CHANGED_TEXT })
+    expect(locked(P3)).toBe(false)
   })
-  it('剩余时间不够「再查 5 秒 + 写 12 秒」→ 不重查，直接按超时拦下', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    try {
-      const readBack = vi.fn(async () => ({ rooms: 2, roomSwitch: 1, roomTemp: 26 }))
-      const w = fakeWire()
-      // 截止 21 秒：第 5 秒超时时剩 16 秒 < 17 秒
-      const sc = vi.fn(() => new Promise<ScreenState>((r) => setTimeout(() => r('timeout'), 5_000)))
-      const batch = createUnifiedBatch({ getProjects: () => [P('a', '240829001')], readBack, send: w.send, log: () => {}, screen: sc, deadlineMs: 21_000 })
-      batch.prepare(['a'], { roomSwitch: 1 })
-      const run = batch.start()
-      await vi.advanceTimersByTimeAsync(5_100)
-      const done = await run
-      expect(sc).toHaveBeenCalledTimes(1)
-      expect(w.send).not.toHaveBeenCalled()
-      expect(done.rows[0]).toMatchObject({ status: 'not-sent', note: '控制屏在线检查超时，未下发，请重试', retry: true })
-    } finally { vi.useRealTimers() }
+  it('写锁的账号（会话代次）变了 → beforeSend 拦下', async () => {
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { acct = { user: 'u1', gen: 2 }; if (!o.beforeSend()) throw new ApiError('write_blocked', '发送前复核未通过'); return { batch_id: 'B1' } })
+    const h = setup({ send })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toMatchObject({ kind: 'not-sent' })
+    expect(h.query).not.toHaveBeenCalled()
   })
-  it('剩余时间正好够（截止 22 秒，第 5 秒超时剩 17 秒）→ 重查', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-    try {
-      const readBack = vi.fn(async () => ({ rooms: 2, roomSwitch: 1, roomTemp: 26 }))
-      const w = fakeWire()
-      let k = 0
-      const sc = vi.fn(() => (++k === 1 ? new Promise<ScreenState>((r) => setTimeout(() => r('timeout'), 5_000)) : Promise.resolve<ScreenState>('online')))
-      const batch = createUnifiedBatch({ getProjects: () => [P('a', '240829001')], readBack, send: w.send, log: () => {}, screen: sc, deadlineMs: 22_000 })
-      batch.prepare(['a'], { roomSwitch: 1 })
-      const run = batch.start()
-      await vi.advanceTimersByTimeAsync(5_100)
-      await run
-      expect(sc).toHaveBeenCalledTimes(2)
-      expect(w.wire).toEqual(['a'])
-    } finally { vi.useRealTimers() }
+})
+
+describe('abort：页面卸载', () => {
+  it('还没发出：beforeSend 拦下，不发', async () => {
+    let before: boolean | null = null
+    const send = vi.fn<BatchSender>(async (_p, _q, o) => { before = o.beforeSend(); if (!before) throw new ApiError('write_blocked', 'x'); return { batch_id: 'B1' } })
+    const h = setup({ send, refreshProjects: async () => { h.batch.abort(); return [P3] } })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason: TEXT.aborted })
+    expect(send).not.toHaveBeenCalled()
+    expect(before).toBeNull()
+    expect(locked(P3)).toBe(false)
   })
-  it('205 返回 403（无连接状态权限）：同样不取锁、不发，单独文案、不标可重试；在线的照常发', async () => {
-    const a = P('a', '240829001'), b = P('b', '260911001')
-    const t = make([a, b], async (id) => (id === 'a' ? 'forbidden' : 'online'))
-    t.batch.prepare(['a', 'b'], { roomSwitch: 1 })
-    const done = await t.batch.start()
-    expect(t.wire).toEqual(['b'])
-    expect(done.rows[0]).toMatchObject({ status: 'not-sent', note: '未下发（当前账号无连接状态权限，无法确认控制屏在线，暂不能下发，请联系管理员）' })
-    expect(done.rows[0].retry).toBeUndefined()
-    expect(lockOf(a)).toBeNull()
+  it('确认框还开着就卸载：回到空闲', () => {
+    const h = setup()
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    h.batch.abort()
+    expect(h.batch.getState().phase).toBe('idle')
   })
-  it('多个 205 超时不影响在线项目：8 个两次都 5 秒不应答排在前面，最后一个在线的仍在 35 秒截止前发出（开始时并行查、重查也并行）', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const slow = Array.from({ length: 8 }, (_, i) => P('s' + i, '10000000' + i))
-      const ok = P('ok', '240829001')
-      const t = make([...slow, ok], (id) => (id === 'ok' ? Promise.resolve('online' as const) : new Promise((r) => setTimeout(() => r('timeout'), 5_000))))
-      t.batch.prepare([...slow.map((p) => p.id), 'ok'], { roomSwitch: 1 })
-      const run = t.batch.start()
-      await vi.advanceTimersByTimeAsync(11_000)
-      const done = await run
-      expect(t.screen).toHaveBeenCalledTimes(17) // 9 次首查 + 8 次重查
-      expect(t.wire).toEqual(['ok'])
-      expect(done.rows.at(-1)!.status).toBe('success')
-      expect(done.rows.slice(0, 8).every((r) => r.status === 'not-sent' && r.note === '控制屏在线检查超时，未下发，请重试')).toBe(true)
-    } finally { vi.useRealTimers() }
+  it('已经发出：停止轮询；锁不提前放，到 35 秒由定时器放', async () => {
+    vi.useFakeTimers()
+    const h = setup({ now: undefined, sleep: undefined, replies: [() => { h.batch.abort(); return { records: [rec('p3', 1)] } }] })
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    const done = h.batch.start()
+    await vi.advanceTimersByTimeAsync(RECORD_FIRST_MS + 10)
+    expect(await done).toMatchObject({ kind: 'sent' })
+    expect(h.query).toHaveBeenCalledTimes(1)
+    expect(locked(P3)).toBe(true)
+    await vi.advanceTimersByTimeAsync(RECORD_WINDOW_MS - RECORD_FIRST_MS - 20)
+    expect(locked(P3)).toBe(true)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(locked(P3)).toBe(false)
   })
-  it('演示数据（mock）默认不查 205', async () => {
-    const readBack = vi.fn(async () => ({ rooms: 2, roomSwitch: 1, roomTemp: 26 }))
-    const w = fakeWire()
-    const batch = createUnifiedBatch({ getProjects: () => [P('a', '240829001')], readBack, send: w.send, log: () => {}, mock: true })
-    batch.prepare(['a'], { roomSwitch: 1 })
-    await batch.start()
-    expect(w.wire).toEqual(['a'])
+  it('卸载后控制器还能再用（StrictMode 先卸再装）', async () => {
+    const h = setup()
+    h.batch.abort()
+    h.batch.prepare(['p3'], { roomSwitch: 1 })
+    expect((await h.batch.start()).kind).toBe('sent')
+  })
+})
+
+describe('日志与文案', () => {
+  it('日志只有事件、代码、字段名、项目编号；没有批次号、记录内容、下发的值', async () => {
+    const h = setup({ replies: [{ records: [rec('p3', 3, { message: '屏忙-SECRET' })] }] })
+    h.batch.prepare(['p3'], { roomTemp: 26.5 })
+    await h.batch.start()
+    expect(h.logs.map((l) => l.event)).toEqual(['confirm', 'send', 'sent', 'records'])
+    const text = JSON.stringify(h.logs)
+    for (const bad of ['B1', 'SECRET', '26.5', 'p3', 'u1']) expect(text).not.toContain(bad)
+    expect(text).toContain('221031001')
+    expect(text).toContain('roomTemp')
+  })
+  it('统一控制的文案里没有回读、核对、「结果未知」一类的说法（12/8 需求）', () => {
+    const all = [...Object.values(TEXT).map((v) => (typeof v === 'function' ? (v as (...a: never[]) => string)(...([{ min: 16, max: 30, step: 0.5 }] as never[])) : v)), ...Object.values(RESULT_LABEL), REFRESH_FAILED_TEXT, ACCOUNT_CHANGED_TEXT, LOGIN_ABNORMAL_TEXT, LOCK_BUSY_TEXT]
+    for (const t of all) expect(t, t).not.toMatch(/核对|验证|结果未知|无法确认|回读|已生效|未变化|暂未变化/)
   })
 })

@@ -103,26 +103,21 @@ describe('206 目标房间集合（roomIds）', () => {
 })
 
 describe('「不改」判定（isNoChange）', () => {
-  it('数值字段 -1 = 不改；203 的 systemMode 是枚举，0（OPERATION_MODE_NONE）= 不改、-1 不算不改；其余字段的 0 都不是「不改」', () => {
+  it('数值字段 -1 = 不改；0 都不是「不改」（201 / 204 / 206 没有枚举字段）', () => {
     expect(isNoChange(201, 'temperature', -1)).toBe(true)
-    expect(isNoChange(203, 'systemMode', 0)).toBe(true)
-    expect(isNoChange(203, 'systemMode', -1)).toBe(false)
-    expect(isNoChange(203, 'systemSwitch', -1)).toBe(true)
-    expect(isNoChange(203, 'systemMode', 1)).toBe(false)
-    expect(isNoChange(203, 'roomSwitch', 0)).toBe(false)
-    expect(isNoChange(201, 'systemMode', 0)).toBe(false)
+    expect(isNoChange(204, 'controlType', -1)).toBe(true)
+    expect(isNoChange(204, 'controlType', 0)).toBe(false)
+    expect(isNoChange(206, 'switch', 0)).toBe(false)
     expect(isNoChange(201, 'switch', 0)).toBe(false)
   })
 })
 
 describe('字段可核对清单', () => {
-  it('201 / 206 的 switch、set_temp、eco 可核对（201 另有末端选择 ends）；203 只有房间开关、房间温度可核对，系统开关、运行模式没有回读', () => {
+  it('201 / 206 的 switch、set_temp、eco 可核对（201 另有末端选择 ends）；统一控制（203）不在清单里（不做回读核对）', () => {
     expect(VERIFIABLE_FIELDS[201]).toEqual(['temperature', 'eco', 'switch', 'ends'])
     expect(VERIFIABLE_FIELDS[206]).toEqual(['switch'])
-    expect(isVerifiableField(203, 'roomSwitch')).toBe(true)
-    expect(isVerifiableField(203, 'roomTemp')).toBe(true)
-    expect(isVerifiableField(203, 'systemSwitch')).toBe(false)
-    expect(isVerifiableField(203, 'systemMode')).toBe(false)
+    expect(VERIFIABLE_FIELDS[203]).toBeUndefined()
+    expect(isVerifiableField(203, 'roomSwitch')).toBe(false)
     expect(isVerifiableField(201, 'windSpeed')).toBe(false)
     expect(isVerifiableField(999, 'switch')).toBe(false)
   })

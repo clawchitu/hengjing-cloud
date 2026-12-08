@@ -467,7 +467,7 @@ test.describe('Tabs（新风设备切换）', () => {
   }
 })
 
-// S12b 统一控制（演示数据模式：回读与下发只改内存里的演示状态，不发任何请求）
+// 统一控制（演示数据模式：下发与执行记录只改内存里的演示记录，不发任何请求）
 test.describe('统一控制下发', () => {
   const slider = (page: Page) => page.getByRole('slider', { name: '房间温度设定' })
   const shownT = (page: Page) => page.locator('.temp-box .tv b')
@@ -511,7 +511,7 @@ test.describe('统一控制下发', () => {
     await expect(page.getByRole('group', { name: '房间开关' }).getByRole('button', { name: '全部开启' })).toBeEnabled()
   })
 
-  test('二次确认 → 逐个下发 → 结果表（项目、状态、操作时间）带回显', async ({ page, login }) => {
+  test('二次确认 → 一次批量下发 → 结果表照执行记录显示：等待中 → 成功', async ({ page, login }) => {
     await open(page, login, '/control')
     await expect(page.getByText('暂无执行记录')).toBeVisible()
     await page.getByRole('group', { name: '房间开关' }).getByRole('button', { name: '全部开启' }).click()
@@ -520,23 +520,33 @@ test.describe('统一控制下发', () => {
     await page.getByRole('button', { name: '确认下发' }).click()
     await page.clock.runFor(50)
     const dlg = page.getByRole('alertdialog')
+    await expect(dlg).toContainText('将向以下 4 个项目下发')
     await expect(dlg).toContainText('房间温度26.5°C')
     await expect(dlg).toContainText('朝阳壹号院 A栋')
     await expect(dlg).not.toContainText('PRJ-10241') // S13：界面不显示项目 id
+    await expect(dlg).not.toContainText('核对')
     await dlg.getByRole('button', { name: '确认下发' }).click()
     await page.clock.runFor(50)
     await expect(page.getByRole('status').filter({ hasText: '正在下发' })).toBeVisible()
-    await page.clock.runFor(6000)
+    const send = page.locator('.btn-send')
+    await expect(send).toBeDisabled()
+    // 发出后 1 秒查第一次记录：演示记录 2 秒内是「等待中」
+    await page.clock.runFor(1700)
     const table = page.locator('table').filter({ hasText: '操作时间' })
     await expect(table.locator('thead th')).toHaveText(['项目', '状态', '操作时间'])
-    await expect(table.locator('[data-slot=badge]', { hasText: '已生效' })).toHaveCount(4)
-    // 结果卡片只有四项；原因与回读在卡片下方默认收起的「下发核对」里
-    const toggle = page.getByRole('button', { name: /下发核对/ })
-    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    await expect(page.locator('.unified-notes')).toHaveCount(0)
-    await toggle.click()
-    await expect(page.locator('.unified-notes')).toContainText('下发后 房间开 · 26.5°C')
-    await expectToast(page, '已生效（')
+    await expect(table.locator('[data-slot=badge]', { hasText: '等待中' })).toHaveCount(4)
+    await expect(page.getByRole('status').filter({ hasText: '正在等待执行结果' })).toBeVisible()
+    await expect(send).toBeDisabled()
+    // 2.5 秒后再查：都成功了，停止轮询，按钮恢复
+    await page.clock.runFor(3000)
+    await expect(table.locator('[data-slot=badge]', { hasText: '成功' })).toHaveCount(4)
+    // 记录的操作时间是 UTC，页面转成北京时间（假时钟 10:00 起）
+    await expect(table.locator('tbody tr').first().locator('td').last()).toHaveText(/^2026-01-15 10:00:\d\d$/)
+    await expectToast(page, '成功（4 个项目）')
+    await expect(send).toBeEnabled()
+    // 没有「下发核对」明细卡，页面上没有核对类的说法
+    await expect(page.getByRole('button', { name: /下发核对/ })).toHaveCount(0)
+    await expect(page.locator('.page')).not.toContainText(/核对|结果未知|回读|已生效|未变化/)
   })
 })
 

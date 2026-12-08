@@ -1,4 +1,4 @@
-// 统一控制（ctrl 203 UnifiedCtrlSet）的常量与文案。依据 docs/plan-v1.md S12、文末后端答复，
+// 统一控制（批量下发 unified-ctrls-send，Query 同 ctrl 203 UnifiedCtrlSet）的常量与文案。依据 docs/plan-v2.md 4.1–4.3、
 // docs/api/ctrl同步消息200-210.md 4.4。
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '@/api/gen/ctrl200_pb.js'
 
@@ -28,7 +28,7 @@ export const MODE_OPTIONS: ReadonlyArray<{ value: Mode; label: string }> = [
   { value: Mode.OPERATION_MODE_AUTO, label: '自动' },
 ]
 
-/** 页面文案 */
+/** 页面文案。12/8 起结果只显示后端的执行记录（records.ts），这里不放任何回读、核对类的文案 */
 export const TEXT = {
   title: '统一控制',
   systemSwitch: '系统开关',
@@ -39,20 +39,16 @@ export const TEXT = {
   off: '关闭',
   unchanged: '不变',
   tempUnit: '°C',
-  confirmTitle: '确认下发',
-  confirmBody: (projectName: string) => `将对项目「${projectName}」下发以下设置：`,
   confirmOk: '确认下发',
-  confirmCancel: '取消',
   sending: '正在下发…',
-  /** 下发结果口径（Fable 11/24 裁定）：控制屏 success=true 只算「已下发」，以回读为准 */
-  verifying: '已下发，正在核对…',
-  success: '已生效',
-  unapplied: '指令已下发，设备状态暂未变化',
-  sentUnknown: '已下发，结果未知',
-  roomsOffline: '下发后回读时有房间离线，读数不可信，请稍后刷新确认',
-  unverifiable: '该项暂无回读，无法确认',
+  /** 已受理（拿到批次号）：之后按批次查执行记录 */
+  waiting: '已下发，正在等待执行结果…',
   failure: '下发失败',
-  retryHint: '未自动重试，请核对设备状态后再决定是否重新下发',
+  notSent: '未下发',
+  /** 发送请求本身没有应答（超时、断网、5xx）：不知道后端收没收到，如实说明并刷新记录（docs/plan-v2.md 4.2） */
+  /** 没有批次号，认不出哪一批是这一次的：写明下面是「当前账号最近一批」，不说成是这一次的结果 */
+  noReply: '下发请求没有得到应答。下面是当前账号最近一批的执行记录，请按操作时间查看有没有这一次',
+  recordsFailed: '执行记录查询失败，请稍后刷新页面查看',
   // 校验
   noProject: '未选择项目',
   offline: '项目离线，不能下发',
@@ -62,29 +58,11 @@ export const TEXT = {
   tempNotNumber: '设定温度无效',
   tempOutOfRange: (r: TempRange) => `设定温度须在 ${r.min}–${r.max}°C 之间`,
   tempBadStep: (r: TempRange) => `设定温度须按 ${r.step}°C 步进`,
-  /** 温度设定的提示（后端 11/25 答复第 16 条）：房间关着时温度也会生效，房间开启后按此温度运行 */
+  /** 后端 11/25 答复第 16 条：统一控制下发温度时房间关着温度也会生效，不会把房间打开，开启后按此温度运行 */
   tempWhenRoomOn: '房间开启后生效',
   tempOffNote: '设置温度不会开启房间，房间开启后按此温度运行',
-  /** 房间开关未上报（features.roomSwitchReported = false）期间，开关类下发固定判无法核对，写锁要到 2 分钟有效期才放 */
-  // 「2 分钟」对应写锁默认有效期 DEFAULT_TTL_MS；改了 configureWriteLock 的 ttlMs 要同步这句
-  switchUnreported: '设备暂不回报开关状态，2 分钟后可再次操作',
   badSwitch: (label: string) => `${label}取值无效`,
   badMode: '运行模式无效',
-  projectChanged: '当前项目已变化，请重新确认',
-  aborted: '已离开页面或切换项目，未下发',
-  /** 应答结果未知（超时、断网等）：请求已发出，统一按「已下发，结果未知」 */
-  unconfirmed: '已下发，结果未知，请刷新查看',
-  verified: '已核对',
-  readBeforeFailed: '下发前读取当前状态失败，未下发',
-  readAfterFailedUnknown: '下发后回读失败，请稍后刷新核对',
-  echoMismatch: '回读结果与下发值不一致，请核对',
-  echoMissing: (label: string) => `${label}设备未回报，无法核对`,
-  echoUnreadable: (label: string) => `${label}无法回读（未核对）`,
-  echoPart: (total: number, bad: number) => `（${total} 个房间中 ${bad} 个）`,
-  echoDiffer: (label: string, sent: string, got: string) => `${label}下发 ${sent}，回读 ${got}`,
-  /** 逐字段结果（四种之一，Fable 11/25） */
-  fieldStatus: { applied: '已生效', unchanged: '未变化', unverifiable: '无法核对', unknown: '结果未知' },
-  /** 混合时标题里的计数（「1 项未生效，1 项无法核对」：计数里未变化写作「未生效」，沿用裁定原文） */
-  fieldCount: (n: number, s: 'applied' | 'unchanged' | 'unverifiable' | 'unknown') =>
-    `${n} 项${({ applied: '已生效', unchanged: '未生效', unverifiable: '无法核对', unknown: '结果未知' } as const)[s]}`,
+  projectChanged: '项目信息已变化，请重新确认',
+  aborted: '已离开页面，未下发',
 } as const

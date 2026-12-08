@@ -105,6 +105,24 @@ test.describe('统一控制', () => {
     await expect(page.getByRole('slider', { name: '房间温度设定' })).toHaveAttribute('data-disabled', '')
     await shot(page, 'control-norooms')
   })
+
+  // 12/8：最近一次执行结果直接显示执行记录（等待中 → 成功）
+  test('下发后的执行记录：等待中 → 成功', async ({ page, login }) => {
+    await login('dealer')
+    await page.goto('/control')
+    await tick(page, 1500)
+    await page.getByRole('group', { name: '系统开关' }).getByRole('button', { name: '开启' }).click()
+    await page.locator('.btn-send').click()
+    await tick(page, 50)
+    await page.getByRole('alertdialog').getByRole('button', { name: '确认下发' }).click()
+    await tick(page, 1700)
+    await expect(page.locator('[data-slot=badge]', { hasText: '等待中' })).toHaveCount(4)
+    await tick(page, 3000)
+    await expect(page.locator('[data-slot=badge]', { hasText: '成功' })).toHaveCount(4)
+    // 等提示条消失再截图
+    await tick(page, 6000)
+    await shot(page, 'control-result')
+  })
 })
 
 test.describe('管理员 集成项目', () => {
