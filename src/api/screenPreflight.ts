@@ -1,5 +1,5 @@
-// 下发前的控制屏实时预检（赤兔 11/25 定，S13 走查 P2 修订）：S9 温控、S10c 新风（都经 features/thermostat/writes.ts 的 runOp）与
-// S12 统一控制（features/unified/batch.ts 逐项目）共用这里的函数，以及写结果说明里的「504 可能离线」一句。
+// 下发前的控制屏实时预检（赤兔 11/25 定，S13 走查 P2 修订）：S9 温控、S10c 新风（都经 features/thermostat/writes.ts 的 runOp）
+// 共用这里的函数，以及写结果说明里的「504 可能离线」一句。统一控制 12/8 起不做预检（批量接口对没连上的屏直接在执行记录里记「失败」）。
 //
 // - 每次下发前现查 ctrl 205（DeviceSummaryGet，读路由与解码同 S11 的 src/data/connections.ts），不缓存、不复用连接页的查询；
 // - checkScreenOnce：查一次，单独 5 秒超时；超时就中止这次 205（迟到的应答直接丢弃，不改结论）；
@@ -8,7 +8,7 @@
 // - 结论和文案分开（S13 P2）：503 → offline「控制屏未连接」；两次都超时 → timeout「控制屏在线检查超时」；
 //   403（kind forbidden）→ forbidden，单独文案、不给重试；其余失败（500、断网、回包解不开）→ error「控制屏在线检查失败」。
 //   会话 authed 且本地 permission_paths 没有 205（can(CONN_ROUTE)）时直接 'forbidden'、不发请求；
-// - 没通过（不是 online）→ 调用方拦下、不发写请求（S9/S10c 预检期间短暂占锁、没通过立即释放；S12 不取锁）；
+// - 没通过（不是 online）→ 调用方拦下、不发写请求（S9/S10c 预检期间短暂占锁、没通过立即释放）；
 // - 205 只用于提前拦截：通过之后照常走原来的预检、下发与四态核对，判法不变（205 通过不代表一定能写成功）。
 // 演示数据模式不发请求，直接按 online（演示数据的写本身也不发请求）。
 import { CONN_ROUTE, toConnRows } from '@/data/connections'

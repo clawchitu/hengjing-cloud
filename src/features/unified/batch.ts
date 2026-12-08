@@ -1,39 +1,26 @@
-// 统一控制页面（S12b）：对同一集成项目里选中的多个项目，逐个走 S12a 的单项目状态机（unified-ctrls-send + 执行记录，见 records.ts）。
+// 统一控制的批量下发（12/8 需求，docs/plan-v2.md 4.2、4.3）：一次 unified-ctrls-send 带全部已选项目 → batch_id → 按批次查执行记录。
+// 前端不再读设备状态去判断结果：结果表直接显示后端的执行记录（records.ts），只有 等待中 / 成功 / 失败 / 超时 四种。
 //
-// - prepare(ids, draft)：为每个项目建一个控制器并 request(draft)（逐个校验：离线、app_code、温度范围、无改动…）。
-//   任一项目校验不过就整体不下发，全部 cancel，返回错误；全部通过则停在 confirming，等页面的二次确认。
-// - start()：二次确认通过后按顺序逐个 confirm()（下发前读 → unified-ctrls-send + 执行记录 → 下发后读），一个结束再下一个；不重试。
-// - cancel()：确认弹窗取消或失效 → 全部 cancel。
-// - abort()：页面卸载 → 还没发出的全部终止（S12a abort 语义：已发出的照常走完回读），不再开始后面的项目。
-// - 写入口：控制器给出的 {id, code} 先在最新项目列表里找回整个 Project，id 与 code 都对得上才把 Project 交给写入口；
-//   对不上（项目被移除或 code 变了）按本地拦截处理（write_blocked，肯定没发出）。
-// - 写锁（src/api/writeLock.ts，接入见 lock.ts）：每个项目发送前 acquire（同一块控制屏 / DTU / 项目被占 → 不发，提示「上一条下发还在
-//   处理中」）；beforeSend 链里 claim(token) 放在最后；拿到写 Promise 立刻 markSent。结算口径（Fable 11/24 裁定）：
-//   明确被拒或没发出 → fail；应答 success=true 只算「已下发」，不立刻放锁。
-//   放锁按字段判断，跟总结果无关（Fable 11/25）：每个下发了的字段要么回读一致、要么锁到期，才算这个字段结束；所有字段都结束才放锁。
-//   下发后回读里一致的字段先记为结束（这次读数只是候选，经写锁 commitRead 提交：读取途中换号、锁换了 / 取消 / 过期就丢弃）；还有没结束的 → unknown，交给写锁核对（本次登记的核对函数，见 fieldVerifier），之后复核读到
-//   一致的字段也记为结束，全部结束即放；未变化 / 无法核对 / 结果未知都不提前放锁。应答结果未知 → unknown。
-//   批次截止时间只影响界面上的标注，不放锁。
-// - 控制屏实时预检（赤兔 11/25，src/api/screenPreflight.ts）：开始时并行现查本批每个项目的 ctrl 205（各自 5 秒超时），轮到某个项目时看它的结果，没通过
-//   → 这一项标未下发、不取锁、不发写请求，接着下一个；在线的照常发，整批不受影响。
-//   超时重查（S13 P2）：第一次超时的项目，在它超时的那一刻看批次剩余时间，够「再查 5 秒 + 一次写入 12 秒」才再查一次（各项目各自
-//   发起，互相并行），不够就直接按超时拦下；503、403、其他失败不重查。重查只发 205，不重发写请求。
-//   文案分开：503「未下发（控制屏未连接），可重新勾选下发」；两次超时 / 来不及重查「控制屏在线检查超时，未下发，请重试」；
-//   其他失败「控制屏在线检查失败，未下发，请重试」；403 单独标「未下发（当前账号无连接状态权限…）」、不标可重试
-import { callCtrl, type CtrlReply, type WriteQuery } from '@/api/ctrl'
-import { createRecordSender } from './records'
-import { setDataValue } from '@/api/setData'
-import { INVALID_HOURLY, NO_DATA } from '@/api/values'
-import { roomSwitchReported } from '@/api/config'
-import { ApiError } from '@/api/errors'
-import type { WriteProject } from '@/api/guard'
+// - prepare(ids, draft)：逐个项目校验（离线、app_code、温度范围、无改动…），任一项目不过就整体不下发、返回错误；全部通过停在
+//   confirming，等页面的二次确认。
+// - start()：确认后 → 账号检查 → 强制重新拉一次项目列表 → 按最新列表复核每个项目（还在、code 没变、在线、校验结果没变）→ 取写锁
+//   → 一次 unified-ctrls-send（不重试）→ 轮询这一批的记录，直到没有「等待中」或满 35 秒。
+//   发送前任何一步不过，整批不发（一个请求带全部项目，没有「发一半」）。
+// - 写锁只作互斥（同一块屏同时只允许一条在途），不核对、不落盘：发送前按屏取锁（同一批里同一块屏出现两次只取一次，不自己锁自己；
+//   被别的下发占着 → 整批不发）；beforeSend 链最后认领全部锁；这一批结束（没有「等待中」，或 35 秒）时 finishSent 放锁。
+//   没发出 / 明确被拒 → 立刻放。页面卸载后不再轮询，锁由 35 秒的定时器放。
+// - 发送请求没有应答（超时、断网、5xx、503、200 但没有 batch_id）：不知道后端收没收到。不重发；提示「下发请求没有得到应答，
+//   请看下面的执行记录」，锁保持到 35 秒，期间页面刷新「当前账号最近一批」。
+// - abort()：页面卸载 → 还没发出的不再发（beforeSend 最先看取消信号）；已经发出的请求照常走完，只停轮询。
+import { sendUnifiedCtrls, type WriteQuery } from '@/api/ctrl'
+import { isApiError } from '@/api/errors'
+import { outcomeOf } from '@/api/writeOutcome'
+import { acquire, claim, finishSent, isHolder, lockKeysOf, lockOf, markSent, OTHER_ACCOUNT_TEXT, release, settle, type LockToken } from '@/api/writeLock'
 import { TEXT } from './constants'
-import { consoleLogger, type UnifiedLogger } from './log'
-import { createUnifiedController, isDone, outcomeOf, type UnifiedController, type UnifiedState } from './machine'
-import { changedFields, describeQuery, fieldResults, type EchoField, type UnifiedContext, type UnifiedDraft, type UnifiedEcho } from './rules'
-import { acquire, beginRead, checkSentRecord, claim, commitRead, currentAccount, holds, lockOf, markOverdue, markSent, OTHER_ACCOUNT_TEXT, requireVerify, sameAccount, settle, verify, type LockToken } from '@/api/writeLock'
-import { LOCK_BUSY_TEXT, lockTargetOf, recordOf } from './lock'
-import { checkScreenOnce, SCREEN_CHECK_MS, SCREEN_RETRIES, SCREEN_WRITE_MS, screenBlockRow, withNoReplyNote, type ScreenState } from '@/api/screenPreflight'
+import { LOCK_BUSY_TEXT, lockTargetOf } from './lock'
+import { consoleLogger, makeEntry, type UnifiedLogger } from './log'
+import { fetchBatch, hasPending, RECORD_EVERY_MS, RECORD_FIRST_MS, RECORD_WINDOW_MS, type RecordQuery, type RecordRow } from './records'
+import { changedFields, describeQuery, validateUnified, type UnifiedContext, type UnifiedDraft } from './rules'
 
 /** 页面传进来的项目（S6a 的 Project 直接可用） */
 export interface BatchProject {
@@ -48,12 +35,6 @@ export interface BatchProject {
   dtuId?: string
 }
 
-/** 回读快照：200 房间温控数据整理成的统一控制相关值（toEcho 直接用它） */
-export interface UnifiedSnapshot extends UnifiedEcho {
-  /** 读到的房间数 */
-  rooms: number
-}
-
 /** 演示数据的程序编码（11 三恒标准版、21 办公楼宇版、31 别墅五恒版）都是有房间温控的通用版，按 app_code 1 处理 */
 const DEMO_GENERAL_CODES = new Set([11, 21, 31])
 export function unifiedAppCode(programCode: number, mock: boolean): number {
@@ -65,296 +46,253 @@ export function contextOf(p: BatchProject | undefined, mock = false): UnifiedCon
   return { projectId: p.id, projectCode: p.code, projectName: p.name, appCode: unifiedAppCode(p.programCode, mock), online: p.online }
 }
 
-// 读数无效：65536（未初始化）、-100（无效数据，后端 11/25 答复第 9 条）、-1；0 是有效读数
-const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v !== NO_DATA && v !== INVALID_HOURLY && v !== -1 ? v : null)
-const same = (xs: Array<number | null>): number | null => (xs.length && xs.every((x) => x !== null && x === xs[0]) ? xs[0] : null)
-
 /**
- * 200 的房间列表 → 快照。房间开关未上报（roomSwitchReported() 为 false，后端 11/25 答复第 1 条）时，逐房间开关读数一律记 null
- * （设备没回报 → 核对时无法核对），汇总的 roomSwitch 也是 null，不拿读到的 0 当「关」。汇总值：全部房间读到且一致才给值，否则为 null；perRoom 留逐房间读数，核对按房间逐个比。
- * switch 是普通 proto3 标量：0 值服务端不编码，解码出来就是 0（关），按真实读数核对。set_temp 是嵌套消息 SetData，取 value（0 同样是真实读数），
- * 整个缺失记 null（没回报 → 无法核对）。
- * 没有房间条目（含 200 回包为空 {}）→ 无法核对。is_connected=false 的房间读数不可信：不参与核对，记 offline（结果未知）。
- * 系统开关 / 运行模式没有读接口，不给这两个键（核对时记「未核对」）
+ * 发送函数：一次请求带全部项目，返回 { batch_id }。beforeSend：写入口在令牌就绪后、真正 fetch 前同步调用，返回 false 就不发
+ * （见 http.ts requestWrite）。自己实现的发送函数（演示数据、测试）也必须在「发出」前调用它
  */
-export function summarizeRooms(
-  rooms: ReadonlyArray<{ switch?: number; setTemp?: { value: number }; isConnected?: boolean }>, opts: { switchReported?: boolean } = {},
-): UnifiedSnapshot {
-  const switchReported = opts.switchReported ?? roomSwitchReported()
-  const online = rooms.filter((r) => r.isConnected !== false)
-  // 开关只认 0 / 1，其他值按没回报（null → 无法核对）
-  const sws = online.map((r) => (switchReported && (r.switch === 0 || r.switch === 1) ? r.switch : null))
-  // 逐房间温度用原始读数核对（按 0.01 容差）；汇总值四舍五入到两位，只用于显示和整体比较
-  const ts = online.map((r) => num(setDataValue(r.setTemp)))
-  const shown = ts.map((v) => (v === null ? null : Math.round(v * 100) / 100))
-  const snap: UnifiedSnapshot = { rooms: rooms.length, roomSwitch: same(sws), roomTemp: same(shown), perRoom: { roomSwitch: sws, roomTemp: ts } }
-  if (online.length < rooms.length) snap.offline = rooms.length - online.length
-  if (!switchReported) snap.switchUnreported = true
-  return snap
-}
+export type BatchSender = (projects: readonly BatchProject[], query: WriteQuery<203>, opts: { beforeSend: () => boolean }) => Promise<{ batch_id?: unknown; total?: unknown } | null | undefined>
+export const defaultBatchSender: BatchSender = (projects, query, opts) => sendUnifiedCtrls(projects, query, opts)
 
-/** 真实回读：ctrl 200（只读） */
-export async function readUnifiedSnapshot(projectId: string, signal: AbortSignal): Promise<UnifiedSnapshot> {
-  const r = await callCtrl(200, projectId, {}, { signal })
-  return summarizeRooms(r.data ?? [])
-}
-
-/** 写入口：unified-ctrls-send（records.ts 的 createRecordSender），传整个 Project（写防护按 code 比对白名单，请求体用 id） */
-/**
- * beforeSend：写入口在令牌就绪后、真正 fetch 前同步调用，返回 false 就不发（见 http.ts requestWrite）。
- * 自己实现的下发函数（演示数据、测试）也必须在「发出」前调用它
- */
-export type BatchSender = (project: BatchProject, query: WriteQuery<203>, opts: { beforeSend: () => boolean; signal: AbortSignal }) => Promise<CtrlReply<203>>
-// 默认发送函数（后端 11/26 08:43）：unified-ctrls-send（只带这一个项目）+ 轮询执行记录，见 records.ts。
-// 批次的取消信号不交给下发请求去中止 fetch：已经发出的写请求要照常走完（S12a abort 语义）；取消在发出前由 beforeSend 最先检查
-// （recheck 第一行）。取消信号只用来停止执行记录轮询（停下后按应答未知，交给写锁继续核对）
-export const defaultBatchSender: BatchSender = (project, query, opts) => createRecordSender()(project, query, opts)
-
-/** success 已生效、unapplied 未变化、unverifiable 无法核对、unknown 结果未知 */
-export type RowStatus = 'waiting' | 'sending' | 'success' | 'unapplied' | 'unverifiable' | 'failure' | 'unknown' | 'not-sent'
-export interface BatchRow {
-  id: string
-  code: string
-  name: string
-  status: RowStatus
-  /** 结束时刻（YYYY-MM-DD HH:MM:SS） */
-  at?: string
-  /** 批次层面的说明（截止时间到了等）。有它时 status 以批次判定为准 */
-  note?: string
-  /** 批次层面判定的失败且确定没执行（如登录状态异常） */
-  notExecuted?: boolean
-  /** 控制屏已应答 success=true（进度里据此显示「已下发，正在核对…」） */
-  replyOk?: boolean
-  /** 控制屏实时预检（205）没通过（控制屏未连接）、未下发：可重新勾选下发。暂无界面使用（统一控制页不设重试按钮，赤兔 11/25） */
-  retry?: boolean
-  state: UnifiedState<UnifiedSnapshot>
-}
-export type BatchPhase = 'idle' | 'confirming' | 'running' | 'done'
+/** idle 空闲、confirming 等二次确认、sending 正在发送（含发送前的刷新与复核）、waiting 已发出，等这一批的执行结果 */
+export type BatchPhase = 'idle' | 'confirming' | 'sending' | 'waiting'
 export interface BatchState {
   phase: BatchPhase
-  rows: BatchRow[]
   /** prepare 不通过时的错误（已带项目名，去重） */
   errors: string[]
   /** 确认弹窗里列出的将下发的值 */
   items: Array<{ label: string; value: string }>
+  /** 本批的目标项目（确认弹窗里列名字） */
+  targets: Array<{ id: string; code: string; name: string }>
+  /** 最近一次已受理的批次；下一次受理前一直留着 */
+  batchId: string | null
+  /** 这一批的执行记录；还没查到为 null */
+  rows: RecordRow[] | null
+  /** 如实说明（发送没有应答、记录查询失败）；没有为 null */
+  notice: string | null
 }
+
+/**
+ * start() 的结果：
+ * - sent：后端已受理（拿到批次号），rows 是轮询结束时的记录（可能还有「等待中」：35 秒到了）
+ * - not-sent：确定没发出（发送前复核不过、写防护拦截、锁被占、未登录…）
+ * - rejected：后端明确拒绝（403、400）
+ * - no-reply：请求可能已到后端，但没有得到应答
+ */
+export type StartResult =
+  | { kind: 'sent'; batchId: string; rows: RecordRow[] }
+  | { kind: 'not-sent'; reason: string }
+  | { kind: 'rejected'; reason: string }
+  | { kind: 'no-reply' }
 
 export interface BatchDeps {
   getProjects: () => readonly BatchProject[]
-  readBack?: (projectId: string, signal: AbortSignal) => Promise<UnifiedSnapshot>
   send?: BatchSender
+  /** 执行记录查询（默认 getUnifiedCtrlsRecords；演示数据、测试注入） */
+  query?: RecordQuery
   log?: UnifiedLogger
   mock?: boolean
-  now?: () => Date
-  /** 批次截止（毫秒，默认 35 秒）：见 BATCH_DEADLINE_MS */
-  deadlineMs?: number
+  now?: () => number
+  /** 等待（默认 setTimeout；信号中止立即结束）；测试注入 */
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+  /** 等执行结果的窗口（毫秒，默认 35 秒）：见 RECORD_WINDOW_MS */
+  windowMs?: number
   /**
-   * 确认后、整批开始前强制重新拉一次项目列表（每批一次）；beforeSend 和发送前复核都用这份最新结果。
+   * 确认后、发送前强制重新拉一次项目列表（每批一次）；发送前复核和 beforeSend 都用这份最新结果。
    * 拉取失败整批不下发。不传则用 getProjects()（只用于测试）
    */
   refreshProjects?: (signal: AbortSignal) => Promise<readonly BatchProject[]>
-  /** 当前登录账号（user id，没有就用令牌 sub；演示模式为演示账号名）。确认时记下，beforeSend 核对 */
+  /** 当前登录账号（user id，没有就用令牌 sub；演示模式为演示账号名）。确认时记下，发送前核对；轮询途中变了就不再显示这一批 */
   getAccount?: () => string | null
-  /** 控制屏实时预检，查一次（默认 checkScreenOnce 现查 ctrl 205；演示数据不查）；超时重查由批次按剩余时间决定；测试注入 */
-  screen?: (projectId: string, signal: AbortSignal) => Promise<ScreenState>
 }
 
 export const REFRESH_FAILED_TEXT = '确认后刷新项目在线状态失败，整批未下发'
 export const ACCOUNT_CHANGED_TEXT = '登录账号已变化，未下发'
-/** 确认时取不到账号（令牌解析不出 sub）：整批不下发，记失败（未执行） */
+/** 确认时取不到账号（令牌解析不出 sub）：整批不下发 */
 export const LOGIN_ABNORMAL_TEXT = '登录状态异常，请重新登录后下发'
 
-/**
- * 批次截止：从开始下发起 35 秒（方案 S12 验收「35 秒内给出最终结果」）。到截止时：
- * - 还没发出的项目（含正在下发前读取、正在等令牌续期的）→ 未下发（超时），之后 beforeSend 一律拒绝，绝不再发写请求；
- * - 已经发出、还没回应的 → 立即标「已下发，结果未知」，不再等它
- * 截止只影响界面上的标注：写锁不在这里放，仍按原写结算、回读核对或锁的有效期（见 lock.ts）
- */
-export const BATCH_DEADLINE_MS = 35_000
-export const DEADLINE_NOT_SENT = '超过 35 秒截止时间，未下发（超时）'
-export const DEADLINE_UNKNOWN = '已下发，结果未知：超过 35 秒截止时间仍未收到应答，请刷新查看；未自动重试'
-export const DEADLINE_REPLIED_OK = '已下发，结果未知：下发后回读在 35 秒截止前未完成，请稍后刷新确认；未自动重试'
-export const DEADLINE_REPLIED_FAIL = '控制屏明确拒绝（未自动重试）；下发后回读在 35 秒截止前未完成'
-/** 下发后回读途中登录账号变了、写锁已放开或过了有效期：这次读数作废 */
-export const READ_VOID_TEXT = '回读期间登录账号已切换或本次下发已超时 / 已结束，读数未采用'
+const defaultSleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal.aborted) return resolve()
+  const t = setTimeout(done, ms)
+  function done() { clearTimeout(t); signal.removeEventListener('abort', done); resolve() }
+  signal.addEventListener('abort', done)
+})
 
-export function rowStatus(s: UnifiedState<unknown>, started: boolean): RowStatus {
-  switch (s.status) {
-    case 'confirming': return 'waiting'
-    case 'sending': return 'sending'
-    case 'success': return 'success'
-    case 'unapplied': return 'unapplied'
-    case 'unverifiable': return 'unverifiable'
-    case 'failure': return 'failure'
-    case 'unknown': return 'unknown'
-    case 'idle': return started ? 'not-sent' : 'waiting'
-  }
-}
-
-const pad = (n: number) => String(n).padStart(2, '0')
-/** 本地时间 YYYY-MM-DD HH:MM:SS */
-const stamp = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${d.toTimeString().slice(0, 8)}`
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const sameQuery = (a: WriteQuery<203>, b: WriteQuery<203>) => JSON.stringify(a) === JSON.stringify(b)
 
 export function createUnifiedBatch(deps: BatchDeps) {
-  const readBack = deps.readBack ?? readUnifiedSnapshot
   const send = deps.send ?? defaultBatchSender
-  const now = deps.now ?? (() => new Date())
+  const now = deps.now ?? Date.now
+  const sleep = deps.sleep ?? defaultSleep
   const mock = deps.mock ?? false
-  const screen = deps.screen ?? ((pid: string, signal: AbortSignal) => (mock ? Promise.resolve<ScreenState>('online') : checkScreenOnce(pid, signal)))
-  type Entry = {
-    p: BatchProject; ctl: UnifiedController<UnifiedSnapshot>; started: boolean; at?: string; unsub: () => void
-    /** beforeSend 放行过（写请求确实发出了） */
-    sent: boolean
-    /** 写请求的应答（截止时据此区分「等应答」和「等回读」） */
-    reply?: 'ok' | 'rejected' | 'error'
-    /** 所属批次序号：旧批次里没结束的写请求不能借新批次的截止时间放行 */
-    batch: number
-    /** 写锁令牌（acquire 成功后才有） */
-    token?: LockToken
-    /** 本次下发的值，和还没结束（没回读一致过）的字段：全部结束才放锁 */
-    query?: WriteQuery<203>
-    open?: Set<EchoField>
-    /** 正在进行的核对（锁的 verify 同一时刻只跑一个，正在跑时再调会直接返回） */
-    checking?: Promise<unknown>
-    /** 执行记录的操作时间（records.ts 已把 UTC 转成北京时间）：结果卡的「操作时间」优先用它，没有就用前端结束时刻 at */
-    recordAt?: string
-    /** 截止时冻结的结果（含 205 预检没通过的未下发） */
-    final?: { status: 'not-sent' | 'unknown' | 'failure'; note: string; notExecuted?: boolean; retry?: boolean }
-  }
-  let entries: Entry[] = []
-  let state: BatchState = { phase: 'idle', rows: [], errors: [], items: [] }
-  let stopped = false
-  /** 截止时间（毫秒时间戳）；到点后置 expired */
-  let deadlineAt = Infinity
-  let expired = false
-  /** 批次序号：每次 prepare 加一 */
-  let batchSeq = 0
-  /** 本批确认后拉到的最新项目列表 */
-  let fresh: readonly BatchProject[] | null = null
-  /** 本批确认时的账号 */
-  let account: string | null = null
+  const windowMs = deps.windowMs ?? RECORD_WINDOW_MS
+  const log = (...a: Parameters<typeof makeEntry>) => (deps.log ?? consoleLogger)(makeEntry(...a))
+
+  let state: BatchState = { phase: 'idle', errors: [], items: [], targets: [], batchId: null, rows: null, notice: null }
+  /** 已确认待发的这一批 */
+  let pending: { ids: string[]; draft: UnifiedDraft; query: WriteQuery<203> } | null = null
   /** 本批的取消信号：abort()（页面卸载）时中止 */
   let ac = new AbortController()
-  let running: Promise<BatchState> | null = null
+  let running: Promise<StartResult> | null = null
+  /** 已发出、还没结束的那一批占着的锁，和到点放锁的定时器 */
+  let held: { tokens: LockToken[]; timer: ReturnType<typeof setTimeout> } | null = null
   const subs = new Set<() => void>()
 
   const emit = (patch: Partial<BatchState>) => {
-    const rows = entries.map((e): BatchRow => ({
-      id: e.p.id, code: e.p.code, name: e.p.name, at: e.recordAt ?? e.at, state: e.ctl.getState(),
-      status: e.final?.status ?? rowStatus(e.ctl.getState(), e.started), note: e.final?.note, notExecuted: e.final?.notExecuted, replyOk: e.reply === 'ok',
-      ...(e.final?.retry ? { retry: true } : {}),
-    }))
-    state = { ...state, rows, ...patch }
+    state = { ...state, ...patch }
     for (const fn of subs) fn()
   }
-  const find = (id: string) => (fresh ?? deps.getProjects()).find((p) => p.id === id)
+
+  /** 这一批结束：放锁（finishSent 会发强制重读，看着同一块屏的页面重读一次）。只放一次 */
+  const releaseHeld = () => {
+    const h = held
+    if (!h) return
+    held = null
+    clearTimeout(h.timer)
+    for (const t of h.tokens) finishSent(t)
+  }
+
+  /** 按给定的项目列表复核一批：都还在、code 没变、在线、校验通过且组装结果没变。返回要发的项目，或不能发的原因 */
+  const resolveTargets = (list: readonly BatchProject[], p: NonNullable<typeof pending>): { ok: true; projects: BatchProject[] } | { ok: false; reason: string } => {
+    const out: BatchProject[] = []
+    for (const id of p.ids) {
+      const cur = list.find((x) => x.id === id)
+      const before = state.targets.find((t) => t.id === id)
+      if (!cur || !before || cur.code !== before.code) return { ok: false, reason: `${before?.name ?? id}：${TEXT.projectChanged}` }
+      const v = validateUnified(p.draft, contextOf(cur, mock))
+      if (!v.ok) return { ok: false, reason: `${cur.name}：${v.errors[0]}` }
+      if (!sameQuery(v.query, p.query)) return { ok: false, reason: `${cur.name}：${TEXT.projectChanged}` }
+      out.push(cur)
+    }
+    return { ok: true, projects: out }
+  }
 
   /**
-   * 发送前复核（同步）：批次没被终止（页面卸载）、没过截止时间、项目仍在列表里、code 没变、仍在线。
-   * 只做检查，不改状态（「已发出」在 claim 认领成功后才记）
+   * 轮询这一批的记录（只读）。停下的原因：done 条数够且没有「等待中」；window 窗口结束；aborted 页面卸载；account 换了账号
+   * （迟到的响应丢弃，不把这一批显示给别的账号）
    */
-  const recheck = (e: Entry, wp: WriteProject) => {
-    // 最先看取消信号
-    if (ac.signal.aborted) return false
-    // 这一项已有定论（截止时冻结）、或已不属于当前批次：一律不发
-    if (e.final || e.batch !== batchSeq || !entries.includes(e)) return false
-    if (stopped || expired || now().getTime() >= deadlineAt) return false
-    // 账号绑定：确认时的账号与当前存储里的账号一致才发
-    if (deps.getAccount && (account === null || deps.getAccount() !== account)) return false
-    const cur = find(wp.id)
-    if (!cur || cur.code !== wp.code || cur.online !== true) return false
-    return true
+  async function watch(batchId: string, expected: number, end: number, account: string | null, signal: AbortSignal): Promise<{ rows: RecordRow[]; stop: 'done' | 'window' | 'aborted' | 'account' }> {
+    let rows: RecordRow[] = []
+    let failed = false
+    await sleep(RECORD_FIRST_MS, signal)
+    for (;;) {
+      if (signal.aborted) return { rows, stop: 'aborted' }
+      try {
+        const got = await fetchBatch(batchId, signal, deps.query)
+        if (signal.aborted) return { rows, stop: 'aborted' }
+        if (deps.getAccount && deps.getAccount() !== account) { emit({ rows: null, batchId: null, notice: null }); return { rows: [], stop: 'account' } }
+        rows = got
+        failed = false
+        emit({ rows, notice: null })
+        if (rows.length >= expected && !hasPending(rows)) return { rows, stop: 'done' }
+      } catch {
+        if (signal.aborted) return { rows, stop: 'aborted' }
+        failed = true
+      }
+      if (now() + RECORD_EVERY_MS > end) {
+        if (failed) emit({ notice: TEXT.recordsFailed })
+        return { rows, stop: 'window' }
+      }
+      await sleep(RECORD_EVERY_MS, signal)
+    }
   }
-  /** 控制器给的 {id, code} → 最新列表里的整个 Project；对不上就本地拦截（没发出） */
-  const sendWhole = (e: Entry) => (wp: WriteProject, q: WriteQuery<203>) => {
-    const p = find(wp.id)
-    if (!p || p.code !== wp.code) return Promise.reject(new ApiError('write_blocked', TEXT.projectChanged))
-    // 写锁：同一块屏（或 DTU、项目）上一条还没有结论 → 不发
-    const got = acquire(lockTargetOf(p), p.name)
-    if (!got.ok) return Promise.reject(new ApiError('write_blocked', got.busy.owner === 'other-account' ? OTHER_ACCOUNT_TEXT : LOCK_BUSY_TEXT))
-    const token = got.token
-    e.token = token
-    // 核对数据发送前先查（203 运行模式为 -1 等枚举外的值）：不合规就不发，放锁
-    const record = recordOf(q)
-    const bad = checkSentRecord(record)
-    if (bad) { settle(token, 'fail'); return Promise.reject(new ApiError('write_blocked', bad)) }
-    // beforeSend 链：批次复核在前，claim(token) 必须放在最后（认领成功即视为已发出）
+
+  async function run(p: NonNullable<typeof pending>): Promise<StartResult> {
+    const codes = state.targets.map((t) => t.code)
+    const fields = changedFields(p.query)
+    const notSent = (reason: string, code: string, error?: unknown): StartResult => {
+      log('failure', { projectCodes: codes, codes: ['NOT_SENT', code], error, fields })
+      return { kind: 'not-sent', reason }
+    }
+    const signal = ac.signal
+    const account = deps.getAccount ? deps.getAccount() : null
+    if (deps.getAccount && account === null) return notSent(LOGIN_ABNORMAL_TEXT, 'ACCOUNT')
+
+    // 确认后、发送前强制刷新一次项目列表（每批一次）
+    let list: readonly BatchProject[]
+    try { list = deps.refreshProjects ? await deps.refreshProjects(signal) : deps.getProjects() } catch (e) {
+      return notSent(signal.aborted ? TEXT.aborted : REFRESH_FAILED_TEXT, signal.aborted ? 'ABORTED' : 'REFRESH_FAILED', e)
+    }
+    if (signal.aborted) return notSent(TEXT.aborted, 'ABORTED')
+    const checked = resolveTargets(list, p)
+    if (!checked.ok) return notSent(checked.reason, 'PROJECT_CHANGED')
+    const projects = checked.projects
+
+    // 写锁：按屏取，同一批里同一块屏（任一锁键相同）只取一次；被别的下发占着 → 整批不发，已取的放回
+    const tokens: LockToken[] = []
+    const mine = new Set<string>()
+    for (const pr of projects) {
+      const target = lockTargetOf(pr)
+      const keys = lockKeysOf(target)
+      if (keys.some((k) => mine.has(k))) continue
+      const got = acquire(target, pr.name)
+      if (!got.ok) {
+        for (const t of tokens) release(t)
+        return notSent(got.busy.owner === 'other-account' ? OTHER_ACCOUNT_TEXT : `${LOCK_BUSY_TEXT}（${pr.name}）`, 'LOCK_BUSY')
+      }
+      tokens.push(got.token)
+      for (const k of keys) mine.add(k)
+    }
+
+    // beforeSend 链：取消信号最先；账号没变；全部锁仍由本批持有；最后才认领（认领成功即视为已发出）
+    let claimed = false
     const beforeSend = () => {
-      const ok = recheck(e, wp) && claim(token)
-      if (ok) e.sent = true
-      return ok
+      if (signal.aborted) return false
+      if (deps.getAccount && deps.getAccount() !== account) return false
+      if (!tokens.every(isHolder)) return false
+      for (const t of tokens) claim(t)
+      claimed = true
+      return true
     }
-    let out: Promise<CtrlReply<203>>
-    try { out = send(p, q, { beforeSend, signal: ac.signal }) } catch (x) { settle(token, 'fail'); return Promise.reject(x) }
-    // 网关纯文本 504：错误说明补「控制屏 10 秒内没有应答，可能离线」（kind / status 不变，分类照旧）
-    out = out.catch((x) => { throw withNoReplyNote(x) })
-    markSent(token, out, record)
-    e.query = q
-    e.open = new Set(changedFields(q))
-    // 本次的核对函数：只看还没结束的字段，读到一致的作为候选；写锁确认这次核对仍有效（锁没换、没超时、没取消、账号没变）
-    // 才提交（commit）为结束。候选提交后全部结束才算一致（放锁）。迟到或失效的核对不改字段状态
-    requireVerify(token, (signal) => {
-      const run = (async () => {
-        if (!e.open!.size) return true
-        const snap = await readBack(p.id, signal)
-        const done = closableFields(e, snap)
-        return { same: [...e.open!].every((f) => done.includes(f)), commit: () => { for (const f of done) e.open!.delete(f) } }
-      })()
-      e.checking = run
-      return run
-    })
-    out.then((r) => {
-      const ok = r?.success === true
-      const rt = (r as { operateTime?: unknown } | null)?.operateTime
-      if (e.sent && typeof rt === 'string' && rt) e.recordAt = rt
-      if (e.sent) e.reply = ok ? 'ok' : 'rejected'
-      // success=true 只算「已下发」：已认领的不在这里放锁，等下发后回读的结论（见 settleByReadback）。
-      // 截止后才到的成功应答（这一项已冻结、页面可能已 reset 取消订阅）：按结果未知结算，交给锁核对或到期
-      if (!ok || !e.sent) settle(token, ok ? 'ok' : 'fail')
-      else if (e.final) settle(token, 'unknown')
-    }, (err) => {
-      const o = outcomeOf(err)
-      if (e.sent) e.reply = o === 'unknown' ? 'error' : 'rejected'
-      // 没认领的（beforeSend 没过）settle 直接放锁；认领过的：没发出 / 明确被拒 → fail，其余结果未知 → unknown
-      settle(token, o === 'unknown' ? 'unknown' : 'fail')
-    })
-    return out
-  }
+    log('send', { projectCodes: codes, fields })
+    emit({ phase: 'sending' })
+    const startedAt = now()
+    let out: ReturnType<BatchSender>
+    try { out = send(projects, p.query, { beforeSend }) } catch (e) { out = Promise.reject(e) }
+    // 登记原写（不带核对数据：不落盘、不核对，只从这一刻起算锁的有效期兜底）
+    for (const t of tokens) markSent(t, out)
+    const failAll = () => { for (const t of tokens) settle(t, 'fail') }
 
-  /** 这次读数里回读一致的字段记为结束（逐字段口径与结果卡片同一套：rules.ts fieldResults；有房间离线的不算一致） */
-  const closableFields = (e: Entry, snap: UnifiedSnapshot | null | undefined): EchoField[] =>
-    !e.query || !e.open || !snap ? [] : fieldResults(e.query, snap).filter((r) => r.status === 'applied' && e.open!.has(r.field)).map((r) => r.field)
-  const closeFields = (e: Entry, snap: UnifiedSnapshot) => {
-    for (const f of closableFields(e, snap)) e.open?.delete(f)
-  }
+    let reply: Awaited<ReturnType<BatchSender>> = null
+    let error: unknown = null
+    try { reply = await out } catch (e) { error = e ?? new Error(TEXT.failure) }
 
-  /**
-   * 状态机结束后按字段结算写锁（不看总结果）：下发后回读一致的字段记为结束；全部结束 → ok（放锁），并让锁再核对一次
-   * （应答未知、锁已是 unknown 的：没有未结束的字段，核对直接放开）。还有没结束的字段、且应答 success=true → unknown
-   * （锁等之后的核对把剩下的字段都读到一致，或到期）。被拒、没发出的已在写 Promise 上结算过
-   */
-  const settleByReadback = (e: Entry, st: UnifiedState<UnifiedSnapshot>) => {
-    if (!e.token || !e.sent || e.reply === 'rejected') return
-    // 第一次回读的候选字段已在读完时经写锁 commitRead 提交（与之后的复核同一条路径，见 prepare 里的 readBack 包装）；
-    // 提交被拒的读数已作废，这里不再碰字段
-    if (e.open && e.open.size === 0) {
-      // 锁已不归这个 token（到期、被核对放开后同屏又被新的下发占用）：不按锁键去碰别人的锁
-      if (!holds(e.token)) return
-      settle(e.token, 'ok')
-      const key = e.token.key
-      void verify(key)
-      // 有核对正在跑（它读之前这些字段还没结束）：这次 verify 会被跳过，等它跑完再核对一次（没有未结束的字段，直接放开）
-      // 延迟回调真正执行时再确认一次 token 仍持锁：等待期间锁可能已放开、同屏又被新的下发占用，不按锁键去碰新锁
-      const token = e.token
-      void e.checking?.catch(() => false).then(() => setTimeout(() => { if (holds(token)) void verify(key) }, 0))
-      return
+    if (error !== null) {
+      // 没认领 = 写入口在发出前就拦下了（写防护、令牌、beforeSend 不过）：确定没发
+      const o = !claimed ? 'not-sent' : isApiError(error) && error.kind === 'unavailable' ? 'unknown' : outcomeOf(error)
+      if (o === 'not-sent') {
+        failAll()
+        const reason = signal.aborted ? TEXT.aborted : deps.getAccount && deps.getAccount() !== account ? ACCOUNT_CHANGED_TEXT : errText(error)
+        return notSent(reason, signal.aborted ? 'ABORTED' : 'NOT_SENT', error)
+      }
+      if (o === 'rejected') {
+        failAll()
+        log('failure', { projectCodes: codes, codes: ['REJECTED'], error, fields })
+        return { kind: 'rejected', reason: errText(error) }
+      }
     }
-    if (e.reply === 'ok') settle(e.token, 'unknown')
-  }
-
-  function clear() {
-    for (const e of entries) { e.unsub(); e.ctl.abort() }
-    entries = []
+    const batchId = error === null && typeof reply?.batch_id === 'string' && reply.batch_id ? reply.batch_id : null
+    const end = startedAt + windowMs
+    // 已发出（或可能已发出）：锁保持到这一批结束；不管页面还在不在，最迟到窗口结束放开
+    held = { tokens, timer: setTimeout(releaseHeld, Math.max(0, end - now())) }
+    if (!batchId) {
+      // 没有应答、或应答里没有批次号：不知道后端收没收到。不重发；锁保持到窗口结束
+      log('no-reply', { projectCodes: codes, codes: [error === null ? 'NO_BATCH' : 'NO_REPLY'], error, fields })
+      // 表里不再留上一批（页面改显示「当前账号最近一批」，这次要是被后端收下了会出现在那里）
+      emit({ phase: 'waiting', notice: TEXT.noReply, batchId: null, rows: null })
+      await sleep(Math.max(0, end - now()), signal)
+      if (!signal.aborted) releaseHeld()
+      return { kind: 'no-reply' }
+    }
+    log('sent', { projectCodes: codes, fields })
+    emit({ phase: 'waiting', batchId, rows: null, notice: null })
+    // 这一批应有的记录数：后端给了 total 就用它，否则按每个项目一条
+    const total = Number(reply?.total)
+    const { rows, stop } = await watch(batchId, Number.isFinite(total) && total > 0 ? total : projects.length, end, account, signal)
+    // 记录都有了结果、或窗口结束：放锁。页面已卸载、换了账号：不提前放（这一批可能还在执行），交给上面的定时器
+    if (stop === 'done' || stop === 'window') releaseHeld()
+    log('records', { projectCodes: codes, codes: [stop === 'done' ? 'DONE' : stop === 'window' ? 'PENDING' : stop === 'account' ? 'ACCOUNT' : 'ABORTED'] })
+    return { kind: 'sent', batchId, rows }
   }
 
   return {
@@ -362,192 +300,70 @@ export function createUnifiedBatch(deps: BatchDeps) {
     subscribe(fn: () => void) { subs.add(fn); return () => { subs.delete(fn) } },
 
     prepare(ids: readonly string[], draft: UnifiedDraft): BatchState {
-      if (state.phase === 'running' || state.phase === 'confirming') return state
-      clear()
-      stopped = false
-      fresh = null
-      ac = new AbortController()
-      batchSeq++
+      if (state.phase !== 'idle') return state
+      pending = null
       const uniq = [...new Set(ids)]
-      if (!uniq.length) { emit({ phase: 'idle', errors: [TEXT.noProject], items: [] }); return state }
+      if (!uniq.length) { emit({ errors: [TEXT.noProject], items: [], targets: [] }); return state }
+      const list = deps.getProjects()
       const errs: Array<{ name: string; msg: string }> = []
+      const targets: BatchState['targets'] = []
+      let query: WriteQuery<203> | null = null
       for (const id of uniq) {
-        const p = find(id)
+        const p = list.find((x) => x.id === id)
         if (!p) { errs.push({ name: id, msg: TEXT.noProject }); continue }
-        // 同一块屏上一条下发还没有结论：整体不下发
-        const held = lockOf(lockTargetOf(p))
-        if (held) { errs.push({ name: p.name, msg: held.owner === 'other-account' ? OTHER_ACCOUNT_TEXT : LOCK_BUSY_TEXT }); continue }
-        const entry = { p, started: false, sent: false, batch: batchSeq, unsub: () => {} } as Entry
-        const ctl = createUnifiedController<UnifiedSnapshot>({
-          getContext: () => contextOf(find(id), mock),
-          // 已发出后的那次（下发后回读）：读之前向写锁取凭据（记下读取开始时的账号与锁 token），读数只作为候选
-          readBack: async (pid, sig) => {
-            if (!entry.sent || !entry.token) {
-              return await readBack(pid, sig)
-            }
-            // 明确被拒：锁已按 fail 放开，没有凭据；单独记下读取开始时的账号，读的过程中换了号这次读数作废（after 置空），
-            // 被拒的结论由状态机保留
-            if (entry.reply === 'rejected') {
-              const acct = currentAccount()
-              const snap = await readBack(pid, sig)
-              if (!sameAccount(acct, currentAccount())) throw new Error(READ_VOID_TEXT)
-              return snap
-            }
-            const ticket = beginRead(entry.token)
-            // 读开始时锁已不归这次下发（到期、被放开后又被新的下发占用）：这次读取直接作废
-            if (!ticket) throw new Error(READ_VOID_TEXT)
-            const snap = await readBack(pid, sig)
-            // 先提交、再判定：读完立刻（同一同步段）经写锁 commitRead 提交候选字段，被拒（读取途中换号、锁已放开或换了、过了有效期）
-            // 就作废这次读数，按回读失败交给状态机（结果未知），绝不进结果判定；提交成功的读数才交给状态机判定
-            if (!commitRead(ticket, () => closeFields(entry, snap))) throw new Error(READ_VOID_TEXT)
-            return snap
-          },
-          toEcho: (s) => s,
-          send: sendWhole(entry),
-          log: deps.log ?? consoleLogger,
-        })
-        entry.ctl = ctl
-        const s = ctl.request(draft)
-        if (s.status === 'idle') for (const m of s.errors) errs.push({ name: p.name, msg: m })
-        entry.unsub = ctl.subscribe(() => {
-          const st = ctl.getState()
-          if (entry.started && !entry.at && (isDone(st) || st.status === 'idle')) entry.at = stamp(now())
-          if (isDone(st)) settleByReadback(entry, st)
-          if (state.phase === 'running') emit({})
-        })
-        entries.push(entry)
+        // 同一块屏上一条下发还没结束：整体不下发
+        const busy = lockOf(lockTargetOf(p))
+        if (busy) { errs.push({ name: p.name, msg: busy.owner === 'other-account' ? OTHER_ACCOUNT_TEXT : LOCK_BUSY_TEXT }); continue }
+        const v = validateUnified(draft, contextOf(p, mock))
+        if (!v.ok) { for (const m of v.errors) errs.push({ name: p.name, msg: m }); log('blocked', { projectCodes: [p.code], codes: v.issues.map((i) => i.code) }); continue }
+        // 一份指令发给全部项目：各项目组装出来的必须是同一份
+        if (query && !sameQuery(query, v.query)) { errs.push({ name: p.name, msg: TEXT.projectChanged }); continue }
+        query = v.query
+        targets.push({ id: p.id, code: p.code, name: p.name })
       }
-      if (errs.length) {
-        for (const e of entries) e.ctl.cancel()
-        clear()
+      if (errs.length || !query) {
         // 全部项目同一条错误（如「没有要下发的设置」）只显示一次
         const msgs = new Set(errs.map((e) => e.msg))
         const errors = msgs.size === 1 && errs.length === uniq.length ? [...msgs] : [...new Set(errs.map((e) => `${e.name}：${e.msg}`))]
-        emit({ phase: 'idle', errors, items: [] })
+        emit({ errors, items: [], targets: [] })
         return state
       }
-      const first = entries[0].ctl.getState()
-      emit({ phase: 'confirming', errors: [], items: first.status === 'confirming' ? describeQuery(first.query) : [] })
+      pending = { ids: uniq, draft: { ...draft }, query }
+      ac = new AbortController()
+      emit({ phase: 'confirming', errors: [], items: describeQuery(query), targets })
       return state
     },
 
     cancel() {
       if (state.phase !== 'confirming') return
-      for (const e of entries) e.ctl.cancel()
-      clear()
-      emit({ phase: 'idle', errors: [], items: [] })
+      log('cancel', { projectCodes: state.targets.map((t) => t.code) })
+      pending = null
+      emit({ phase: 'idle', errors: [], items: [], targets: [] })
     },
 
-    /** 逐个下发；重复调用返回同一个 Promise。不重试 */
-    start(): Promise<BatchState> {
+    /** 发送一次并等这一批的执行结果；重复调用返回同一个 Promise。不重试 */
+    start(): Promise<StartResult> {
       if (running) return running
-      if (state.phase !== 'confirming') return Promise.resolve(state)
-      deadlineAt = now().getTime() + (deps.deadlineMs ?? BATCH_DEADLINE_MS)
-      expired = false
-      let onDeadline!: () => void
-      const deadline = new Promise<'deadline'>((r) => { onDeadline = () => r('deadline') })
-      const timer = setTimeout(() => {
-        // 截止：先置 expired（之后 beforeSend 一律拒绝），再冻结每个项目的结果
-        expired = true
-        for (const e of entries) {
-          const cur = e.ctl.getState()
-          if (isDone(cur)) continue
-          if (cur.status === 'idle' && e.started) continue
-          // 已发出：被拒的按应答；success=true 但回读没做完、或没应答的 → 结果未知；没发出：未下发（超时）
-          e.final = !e.sent ? { status: 'not-sent', note: DEADLINE_NOT_SENT }
-            : e.reply === 'ok' ? { status: 'unknown', note: DEADLINE_REPLIED_OK }
-            : e.reply === 'rejected' ? { status: 'failure', note: DEADLINE_REPLIED_FAIL }
-            : { status: 'unknown', note: DEADLINE_UNKNOWN }
-          e.started = true
-          e.at ??= stamp(now())
-          e.ctl.abort()
-          // 写锁只改标记（已过截止），不放锁；success=true 还没回读完的按结果未知结算（回读之后一致再由 settleByReadback 核对放开）
-          if (e.token) { markOverdue(e.token); if (e.reply === 'ok') settle(e.token, 'unknown') }
-        }
-        onDeadline()
-      }, Math.max(0, deadlineAt - now().getTime()))
-      emit({ phase: 'running' })
-      account = deps.getAccount ? deps.getAccount() : null
-      const run = async () => {
-        // 确认时取不到账号：整批不下发（不刷新、不回读），记失败（未执行）
-        if (deps.getAccount && account === null) {
-          for (const e of entries) { e.final = { status: 'failure', note: LOGIN_ABNORMAL_TEXT, notExecuted: true }; e.started = true; e.at ??= stamp(now()); e.ctl.abort() }
-          clearTimeout(timer)
-          emit({ phase: 'done' })
-          return state
-        }
-        // 控制屏实时预检（205）：开始时并行查本批所有项目（每个单独 5 秒超时、不缓存、只在本批用），避免串行时几个不应答的
-        // 项目各吃 5 秒、把后面在线的挤过 35 秒截止
-        // 第一次超时的：剩余时间够再查 5 秒 + 写 12 秒才重查（各项目在自己超时时各自发起，互相并行），不够直接按超时拦下
-        const once = (e: Entry) => screen(e.p.id, ac.signal).catch((): ScreenState => 'error')
-        const checkOf = async (e: Entry): Promise<ScreenState> => {
-          let r = await once(e)
-          for (let i = 0; i < SCREEN_RETRIES && r === 'timeout'; i++) {
-            if (stopped || expired || ac.signal.aborted) return r
-            // 预留按「再查 5 秒 + send 12 秒」算，不含执行记录轮询：记录通常 1–2 秒出结果；轮询没完就到 35 秒截止的，按「已下发，结果未知」
-            // 冻结、写锁继续核对（安全一侧）。若把轮询窗口也算进来，第 5 秒超时后永远不够重查，S13 P2 的「超时重查一次」就失效了
-            if (deadlineAt - now().getTime() < SCREEN_CHECK_MS + SCREEN_WRITE_MS) return r
-            r = await once(e)
-          }
-          return r
-        }
-        const screens = new Map(entries.map((e) => [e, checkOf(e)] as const))
-        // 确认后、整批开始前强制刷新一次在线状态（每批一次）
-        if (deps.refreshProjects) {
-          try {
-            const list = await Promise.race([deps.refreshProjects(ac.signal), deadline.then(() => { throw new Error('deadline') })])
-            fresh = list
-          } catch {
-            if (!expired) for (const e of entries) { e.final = { status: 'not-sent', note: stopped ? TEXT.aborted : REFRESH_FAILED_TEXT }; e.started = true; e.at ??= stamp(now()); e.ctl.abort() }
-            clearTimeout(timer)
-            emit({ phase: 'done' })
-            return state
-          }
-        }
-        for (const e of entries) {
-          if (stopped || expired) break
-          e.started = true
-          emit({})
-          // 控制屏实时预检（205，开始时已并行发出）：没通过 → 这一项未下发（不取锁、不发），接着下一个
-          const scr = await Promise.race([screens.get(e)!, deadline])
-          if (scr === 'deadline') break
-          if (scr !== 'online' || stopped || expired) {
-            if (scr !== 'online' && !e.final && !stopped && !expired) {
-              // 403（无连接状态权限）单独文案、不标可重试；503、超时、其他失败各自文案，可重新勾选下发
-              e.final = scr === 'forbidden' ? { status: 'not-sent', note: screenBlockRow(scr) } : { status: 'not-sent', note: screenBlockRow(scr), retry: true }
-              e.at ??= stamp(now())
-              e.ctl.abort()
-              emit({})
-            }
-            continue
-          }
-          // 截止时不再等在途的项目
-          if (await Promise.race([e.ctl.confirm().then(() => 'done' as const), deadline]) === 'deadline') break
-          if (!e.at) e.at = stamp(now())
-          emit({})
-        }
-        clearTimeout(timer)
-        // 没轮到的（页面卸载后）也标成已开始，显示为「未下发」
-        for (const e of entries) if (!e.started) { e.started = true; e.ctl.abort(); e.at ??= stamp(now()) }
-        emit({ phase: 'done' })
-        return state
-      }
-      running = run().finally(() => { running = null })
+      const p = pending
+      if (state.phase !== 'confirming' || !p) return Promise.resolve<StartResult>({ kind: 'not-sent', reason: TEXT.noProject })
+      pending = null
+      log('confirm', { projectCodes: state.targets.map((t) => t.code), fields: changedFields(p.query) })
+      emit({ phase: 'sending', notice: null })
+      running = run(p)
+        // run 内部不该抛；万一抛了按没有应答处理（不能让用户以为没发而重复下发）
+        .catch((): StartResult => ({ kind: 'no-reply' }))
+        .finally(() => {
+          running = null
+          emit({ phase: 'idle', items: [], targets: [] })
+        })
       return running
     },
 
-    /** 页面卸载：还没发出的终止，后面的不再开始 */
+    /** 页面卸载：还没发出的不再发；已发出的只停轮询（锁到 35 秒由定时器放） */
     abort() {
-      stopped = true
       ac.abort()
-      for (const e of entries) e.ctl.abort()
-    },
-
-    /** 结束后清空，回到可再次下发 */
-    reset() {
-      if (state.phase === 'running') return
-      clear()
-      emit({ phase: 'idle', errors: [], items: [], rows: [] })
+      pending = null
+      if (state.phase === 'confirming') emit({ phase: 'idle', errors: [], items: [], targets: [] })
     },
   }
 }

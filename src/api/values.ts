@@ -21,7 +21,7 @@ export const MODE_UNCHANGED: Mode = Mode.OPERATION_MODE_NONE
 /**
  * 203 运行模式可以下发的值：固定 5 种——夏季 2、冬季 3、除湿 5、通风 4、自动 100（后端唐学未、周强 11/26 08:34 答复，其余 9 种不再显示、不再下发）。
  * src/features/unified/constants.ts 的 MODE_OPTIONS 必须与此一致，有测试钉住。
- * 「不变」是 0（MODE_UNCHANGED = OPERATION_MODE_NONE）；-1 和其他值一律不发（guard.ts assertNoImplicitZero、writeLock checkSentRecord）
+ * 「不变」是 0（MODE_UNCHANGED = OPERATION_MODE_NONE）；-1 和其他值一律不发（guard.ts assertNoImplicitZero、assertWriteBodyEnums）
  */
 export const OPERATING_MODES: ReadonlySet<number> = new Set<number>([
   Mode.OPERATION_MODE_SUMMER, Mode.OPERATION_MODE_WINTER, Mode.OPERATION_MODE_DEHUMIDIFY, Mode.OPERATION_MODE_VENTILATION,

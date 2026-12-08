@@ -20,7 +20,7 @@ import { fakeBackend, json } from './helpers'
 const {
   __resetWriteLockForTests, acquire, claim, configureWriteLock, currentAccount, isHolder, lockKeysOf, lockOf, lockVersion, markOverdue,
   markSent, onForceReread, release, requireVerify, settle, subscribe, verify, registerVerifier, parseStored, STORAGE_PREFIX,
-  DEFAULT_TTL_MS, MIN_TTL_MS, OTHER_ACCOUNT_TEXT, writeLockTtl, RETRY_DELAYS_MS, checkSentRecord, ROOM_IDS_MAX,
+  DEFAULT_TTL_MS, MIN_TTL_MS, OTHER_ACCOUNT_TEXT, writeLockTtl, RETRY_DELAYS_MS, checkSentRecord, ROOM_IDS_MAX, finishSent,
 } = L
 type LockToken = L.LockToken
 
@@ -465,13 +465,13 @@ describe('候选结果提交（#33）与无效核对', () => {
     expect(lockOf(PA)).toMatchObject({ owner: 'other-account', label: '', projectId: '' })
     expect(lockOf(PA)?.lastFields).toBeUndefined()
   })
-  it('回读失败时只把「改了的字段」记为结果未知：203 的 systemMode 0 = 不改', async () => {
+  it('回读失败时只把「改了的字段」记为结果未知（-1 = 不改）', async () => {
     const t = take(); claim(t)
-    markSent(t, Promise.resolve(), { msg: 203, deviceId: null, target: { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 } })
+    markSent(t, Promise.resolve(), { msg: 201, deviceId: 11, target: { temperature: -1, eco: -1, switch: 1 } })
     requireVerify(t, async () => { throw new Error('网络错误') })
     settle(t, 'unknown')
     await flush()
-    expect(lockOf(PA)?.lastFields).toEqual({ roomSwitch: 'unknown' })
+    expect(lockOf(PA)?.lastFields).toEqual({ switch: 'unknown' })
   })
 })
 
@@ -912,12 +912,9 @@ describe('持久化（localStorage）', () => {
     expect(checkSentRecord(REC)).toBeNull()
     expect(checkSentRecord({ msg: 201, deviceId: 1, target: { access_token: 'A1' } })).toMatch(/不合规/)
   })
-  it('checkSentRecord：203 运行模式为 -1（枚举外）一律拒发（不变是 0 = OPERATION_MODE_NONE）；0 和合法模式通过', () => {
+  it('checkSentRecord：统一控制（203）不登记核对数据，一律拒绝（12/8：结果只看执行记录，不做回读核对）', () => {
     const r203 = (systemMode: number) => ({ msg: 203, deviceId: null, target: { systemSwitch: -1, systemMode, roomSwitch: 1, roomTemp: -1 } })
-    expect(checkSentRecord(r203(-1))).toMatch(/运行模式为 -1.*未下发/)
-    expect(checkSentRecord(r203(0))).toBeNull()
-    expect(checkSentRecord(r203(100))).toBeNull()
-    for (const m of [1, 7, -2]) expect(checkSentRecord(r203(m)), String(m)).toMatch(/不是可选的模式.*未下发/)
+    for (const m of [0, 100, -1, 7]) expect(checkSentRecord(r203(m)), String(m)).toMatch(/统一控制不登记核对数据.*未下发/)
   })
   it('206 漏传目标房间集合：告警、照常落盘锁住；回包里的房间全部一致也按无法核对，不放锁', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1282,5 +1279,76 @@ describe('核对证据（evidence，#66）：只存写锁最后收下的那次�
     expect('lastEvidence' in L.endOf(KEY)!).toBe(false)
     expect(lockOf(PC)?.lastEvidence).toBeUndefined()
     setConfig(null)
+  })
+})
+
+describe('finishSent：只作互斥的下发（统一控制）由调用方声明结束', () => {
+  it('已认领、没登记核对数据的锁：放开，并发一次强制重读', async () => {
+    const reread = vi.fn()
+    onForceReread(reread)
+    const t = take(); claim(t)
+    markSent(t, Promise.resolve())
+    await flush()
+    // 不带核对数据：不落盘、不进入待核对、没有核对器
+    expect(localStorage.getItem(STORAGE_PREFIX + KEY)).toBeNull()
+    expect(lockOf(PA)).toMatchObject({ phase: 'sent', verifiable: false })
+    expect(finishSent(t)).toBe(true)
+    expect(lockOf(PA)).toBeNull()
+    expect(reread).toHaveBeenCalledTimes(1)
+    expect(reread).toHaveBeenCalledWith({ keys: lockKeysOf(PA), projectId: 'pa' })
+    // 只放一次
+    expect(finishSent(t)).toBe(false)
+    expect(reread).toHaveBeenCalledTimes(1)
+  })
+  it('原写还没结算也能放（发送没有应答、等到窗口结束的那种）', () => {
+    const t = take(); claim(t)
+    markSent(t, new Promise(() => {}))
+    expect(finishSent(t)).toBe(true)
+    expect(lockOf(PA)).toBeNull()
+  })
+  it('带核对数据的锁（201 / 204 / 206）一律拒绝：不能用它绕过回读核对', async () => {
+    for (const phase of ['sent', 'unknown'] as const) {
+      const t = take(); claim(t)
+      markSent(t, Promise.resolve(), REC)
+      if (phase === 'unknown') settle(t, 'unknown')
+      await flush()
+      expect(finishSent(t), phase).toBe(false)
+      expect(lockOf(PA), phase).toMatchObject({ phase })
+      __resetWriteLockForTests(() => acct)
+      configureWriteLock({ resolveProject: (id) => visible[id] ?? null })
+      localStorage.clear()
+    }
+  })
+  it('还没认领（held）的不走这里：返回 false，锁还在（用 release）', () => {
+    const t = take()
+    expect(finishSent(t)).toBe(false)
+    expect(lockOf(PA)).toMatchObject({ phase: 'held' })
+  })
+  it('换过的锁：旧 token 放不掉新锁', () => {
+    const t1 = take(); claim(t1)
+    markSent(t1, Promise.resolve())
+    expect(finishSent(t1)).toBe(true)
+    const t2 = take(); claim(t2)
+    markSent(t2, Promise.resolve())
+    expect(finishSent(t1)).toBe(false)
+    expect(lockOf(PA)).not.toBeNull()
+    expect(finishSent(t2)).toBe(true)
+  })
+  it('漏调时锁照旧到有效期自动放开', () => {
+    vi.useFakeTimers()
+    const t = take(); claim(t)
+    markSent(t, Promise.resolve())
+    vi.advanceTimersByTime(DEFAULT_TTL_MS - 1)
+    expect(lockOf(PA)).not.toBeNull()
+    vi.advanceTimersByTime(2)
+    expect(lockOf(PA)).toBeNull()
+  })
+})
+
+describe('旧版本落盘的 203 锁', () => {
+  it('parseStored 丢掉 msg 203 的记录（没有核对器了）；201 照常', () => {
+    const base = { v: 1, op: 'x-1', keys: [KEY], projectId: 'pa', userId: 'u1', sentAt: Date.now() - 1000, deviceId: null }
+    expect(parseStored(JSON.stringify({ ...base, msg: 203, target: { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 } }))).toBeNull()
+    expect(parseStored(JSON.stringify({ ...base, msg: 201, deviceId: 11, target: { temperature: 24 } }))).not.toBeNull()
   })
 })

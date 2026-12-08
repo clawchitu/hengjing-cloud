@@ -354,8 +354,9 @@ describe('/distributors 失败但其他成功', () => {
     backend({ '/distributors': () => text('no permission', 403) })
     await signIn('u', 'pw', true)
     mount(createElement(Control))
-    const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toContain('经销商列表加载失败')
+    // 这个假后端没有执行记录接口（403）：页面另有一条「执行记录加载失败」，这里只看经销商那条
+    const alert = (await screen.findAllByRole('alert')).find((a) => a.textContent!.includes('经销商列表加载失败'))!
+    expect(alert).toBeTruthy()
     expect(within(alert).getByRole('button', { name: '重试' })).toBeTruthy()
   })
 })

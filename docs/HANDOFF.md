@@ -19,7 +19,7 @@ S10、S7 从 Claw 转给赤兔。这份文档写 Claw 这边踩过的坑和已�
 - 拿到写请求的 Promise 后立刻 `markSent(token, p, record)`；`markSent` 在 `claim` 之前或之后都可以
 - 发送前先调 `checkSentRecord(record)`，不通过就 `release(token)`、提示原因、不发送
 - 要在**用户点了确认之后**再 `acquire`：held 状态 30 秒到期（#30），用户犹豫久了 claim 会失败
-- 写结果分类直接复用统一控制的 `outcomeOf`：只有 503 + code 14、写防护、401、认领前出错算"未下发"；不带 code 的 503、纯文本 503、超时、500 都是"结果未知"，锁保持
+- 写结果分类直接复用 `outcomeOf`（12/8 起在 `src/api/writeOutcome.ts`）：只有 503 + code 14、写防护、401、认领前出错算"未下发"；不带 code 的 503、纯文本 503、超时、500 都是"结果未知"，锁保持
 
 ### 1.3 核对与否决提交
 - success 只算"已下发"，核对一致才放锁（#31，Fable 裁定）。结果四态：已生效 / 未变化 / 无法核对 / 结果未知，优先级 结果未知 > 未变化 > 无法核对 > 已生效
@@ -31,7 +31,7 @@ S10、S7 从 Claw 转给赤兔。这份文档写 Claw 这边踩过的坑和已�
 
 ### 1.4 核对器注册时机（#38 之后）
 - 所有核对器都写在 `src/app/writeLockSetup.ts`，按 QueryClient 幂等
-- 203 和 `configureWriteLock` 由 AppProvider 调；201、206 由 OrgGate 在组织数据就绪后注册（`registerThermostatVerifiersOnce`），注册后不随就绪状态注销
+- `configureWriteLock` 由 AppProvider 调（203 的核对器 12/8 起不再注册：统一控制的结果只看执行记录）；201、206 由 OrgGate 在组织数据就绪后注册（`registerThermostatVerifiersOnce`），注册后不随就绪状态注销
 - S10 的 204 核对器照 201/206 的方式，由 OrgGate 调
 
 ### 1.5 其他

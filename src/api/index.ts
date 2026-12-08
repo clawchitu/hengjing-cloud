@@ -146,32 +146,35 @@ export const getConnections = (projectId: string): Promise<M.Conn[]> => delay(__
 
 // unified control ----------------------------------------------------------------
 /** 最近一次执行结果（演示数据）。改动文档第 6 条：只有项目、项目 ID、状态、操作时间 */
-export const getLastRun = (): Promise<typeof M.lastRun | null> => delay(__HJC_MOCK__ && isMockMode() ? M.lastRun : null)
-
-// 演示数据模式下统一控制的回读与下发：只改内存里的演示状态，不发任何请求。交付包里直接拒绝（真实下发走 src/api/ctrl.ts）
-const mockUnified = new Map<string, { roomSwitch: number; roomTemp: number }>()
-const mockUnifiedOf = (id: string) => {
-  let s = mockUnified.get(id)
-  if (!s) mockUnified.set(id, (s = { roomSwitch: 1, roomTemp: 26 }))
-  return s
-}
-/** 演示：回读（对应 ctrl 200 整理后的快照）。12 没有房间（capabilities.ts） */
-export const mockUnifiedRead = (projectId: string): Promise<{ rooms: number; roomSwitch: number | null; roomTemp: number | null }> => {
-  if (!__HJC_MOCK__) return Promise.reject(new Error('回读不可用'))
-  const p = O.projects.find((x) => x.id === projectId)
-  if (!p || !hasRooms(p)) return delay({ rooms: 0, roomSwitch: null, roomTemp: null }, 200)
-  const s = mockUnifiedOf(projectId)
-  return delay({ rooms: p.devices, roomSwitch: s.roomSwitch, roomTemp: s.roomTemp }, 200)
-}
-/** 演示：下发（对应 ctrl 203）。-1 为不变 */
-export const mockUnifiedSend = (project: { id: string }, q: { roomSwitch: number; roomTemp: number }): Promise<{ success: boolean; msg: string }> => {
+// 演示数据模式下统一控制的下发与执行记录：只改内存里的演示记录，不发任何请求。交付包里直接拒绝（真实下发走 src/api/ctrl.ts）。
+// 形状同真实接口：下发返回 { batch_id, total }；记录是 { records, total }，按创建时间倒序，operate_time 是 UTC 字符串。
+interface MockRecord { online: boolean; id: string; batch_id: string; project_id: string; project_name: string; project_code: string; operate_time: string; operator_id: string; operator_name: string; at: number }
+const mockRecords: MockRecord[] = []
+let mockBatchSeq = 0
+/** 演示：记录在下发 2 秒后由「等待中」变「成功」；离线的项目记「失败」（真实接口对没连上的屏就是这么记的） */
+const MOCK_RECORD_DONE_MS = 2_000
+const utcText = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
+/** 演示：批量下发（对应 unified-ctrls-send）。operator 是演示账号名 */
+export const mockUnifiedSend = (projects: ReadonlyArray<{ id: string; code: string; name: string; online: boolean }>, operator: string): Promise<{ batch_id: string; total: number }> => {
   if (!__HJC_MOCK__) return Promise.reject(new Error('统一控制尚未接入真实接口，未下发'))
-  const s = mockUnifiedOf(project.id)
-  if (q.roomSwitch !== -1) s.roomSwitch = q.roomSwitch
-  if (q.roomTemp !== -1) s.roomTemp = q.roomTemp
-  return delay({ success: true, msg: '' }, 500)
+  const batch_id = `demo-batch-${++mockBatchSeq}`
+  const at = Date.now()
+  const rows = projects.map((p, i): MockRecord => (
+    { id: `${batch_id}-${i + 1}`, batch_id, project_id: p.id, project_name: p.name, project_code: p.code, operate_time: utcText(at), operator_id: operator, operator_name: operator, at, online: p.online }))
+  mockRecords.unshift(...rows)
+  return delay({ batch_id, total: rows.length }, 300)
 }
-export const __resetMockUnifiedForTests = () => { mockUnified.clear() }
+/** 演示：执行记录（对应 unified-ctrls-records），支持 batch_id、operator_id 和分页 */
+export const mockUnifiedRecords = (filter: { page_options?: { page: number; limit: number }; batch_id?: string; operator_id?: string }): Promise<{ records: Array<Record<string, unknown>>; total: string }> => {
+  if (!__HJC_MOCK__) return Promise.reject(new Error('执行记录不可用'))
+  const all = mockRecords.filter((r) => (!filter.batch_id || r.batch_id === filter.batch_id) && (!filter.operator_id || r.operator_id === filter.operator_id))
+  const { page = 1, limit = 20 } = filter.page_options ?? {}
+  const now = Date.now()
+  const records = all.slice((page - 1) * limit, page * limit).map(({ at, online, ...r }) => (
+    now - at < MOCK_RECORD_DONE_MS ? { ...r, result: 1 } : online ? { ...r, result: 2 } : { ...r, result: 3, message: '控制屏未连接' }))
+  return delay({ records, total: String(all.length) }, 150)
+}
+export const __resetMockUnifiedForTests = () => { mockRecords.length = 0; mockBatchSeq = 0 }
 
 // home -----------------------------------------------------------------------
 

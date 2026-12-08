@@ -1,4 +1,4 @@
-// 下发写锁（统一控制 S12、温控 S9、新风 S10 三处共用）。模块级，离开页面再回来锁仍在；已发出的锁另存 localStorage。
+// 下发写锁（统一控制 S12、温控 S9、新风 S10 三处共用）。模块级，离开页面再回来锁仍在；已发出、带核对数据的锁另存 localStorage。
 //
 // 这把锁只防误操作（重复点、同屏并发、结果未知时再下发），不防越权；越权靠后端拦。
 // 后续跨标签一致性类问题一律按「非目标，后端兜底，写幂等」处理。
@@ -22,7 +22,7 @@
 //    可重试，锁保持）。核对晚于原写结算：原写未结算时直接 send-pending；结算后若有核对方式，自动核对一次。
 //    传入已中止的 signal 直接返回；核对有超时（VERIFY_TIMEOUT_MS），超时后 verifying 复位、锁保留。
 //    读到的结果只是候选：经 commitRead 统一提交（校验读取开始时的账号、锁 token、有效期，任一项对不上就丢弃）。页面自己的回读
-//    （统一控制下发后的第一次回读）也先 beginRead 取凭据、读完走 commitRead，和 verify 同一条提交路径。
+//    也先 beginRead 取凭据、读完走 commitRead，和 verify 同一条提交路径。
 // 6. 有效期：从登记（markSent）起算，含写入口等待令牌续期的时间；默认 2 分钟，可配置、最短 30 秒（不宜配到 60 秒以下：
 //    写 12 秒 + 续期 12 秒 + 回读核对都要在有效期内完成）；刷新和核对失败都不续期。到期放锁、通知订阅者，并发出
 //    「强制重读」事件（onForceReread），让页面重读设备状态。截止时间（markOverdue）只改标记，不放锁。
@@ -33,13 +33,16 @@
 //    界面口径（11/25 赤兔定）：锁视图的 settling（只读派生，不影响放锁与退避）= 原写已结算、结论尚非已生效、自动退避还有剩余
 //    次数且来得及（或正在核对、退避定时器在等），并且没到期；一致但被否决（lastVetoed）也算。settling 期间界面只显示「正在核对…」，
 //    不报未变化 / 无法核对 / 结果未知；退避都用完（或来不及再排）、到期时才按最近一次结论显示四态。锁怎么结束的（一致放开 / 到期）
-//    另记在 endOf(主锁键)（带到期时间认是哪一把，以及结束时最近一次核对的结论），供一次性结果卡片（统一控制）在锁放开后改显示。
+//    另记在 endOf(主锁键)（带到期时间认是哪一把，以及结束时最近一次核对的结论），供一次性结果卡片在锁放开后改显示（原来给统一控制用；12/8 起统一控制不核对，beginRead / attachEvidence / endOf 暂时没有页面在用，留着没删）。
 //    核对证据（evidence，#66 赤兔定）：核对函数在读取时可用 attachEvidence(signal, 读数) 给这次核对挂一份不透明的读数，写锁不解读它。
 //    只有这次核对被写锁收下（commitRead 通过、记入 lastVerify / lastFields，或一致放锁）时才随结论一起存到锁上（lastEvidence），
 //    放锁时随 endOf 一并记下；迟到、超时、换账号、读失败的核对不留证据，读到一致但在提交时被否决（lastVetoed，按未变化记）的
 //    也不留；中止不改上次的结论与证据。页面按它重算展示，保证与 lastVerify 对得上。只有当前账号（mine）的锁视图 / 结束记录带证据；
 //    会话代次一变（换账号、登出、重登），所有锁上和结束记录里的证据一律清空；结束记录本身（怎么结束、到期时间、最后结论）保留，
 //    同一用户重登后结果卡片仍能按它定结论。
+//    例外（12/8）：统一控制（批量下发）不做回读核对，结果只看后端的执行记录。它只借这把锁做互斥：markSent 不带核对数据（不落盘、
+//    没有核对器、不进入待核对），这一批结束时由调用方调 finishSent 放锁并发强制重读。finishSent 只对没有核对数据的锁生效，
+//    201 / 204 / 206 的锁用它放不掉；漏调时照旧到有效期自动放开。
 // 7. 持久化：markSent 时就写 localStorage（键 = STORAGE_PREFIX + 主锁键），放锁时删（核对一致、确定失败、未认领、到期）；刷新后读到的记录一律按「结果未知」
 //    恢复（原 Promise 已不存在，视为已结算），靠 registerVerifier(消息号, fn) 注册的核对器重建核对，注册时若已有该消息号的锁就立刻
 //    核对一次。记录只存：锁键、projectId、消息号、设备 id、目标字段与值、206 的目标房间 id 集合、userId、sentAt（不存 label、项目名、
@@ -77,7 +80,6 @@
 // 没注入 resolveProject 会按不可见跳过）。localStorage 写入失败时 console.warn，降级为只在内存里锁。
 import { isApiError } from './errors'
 import { getSession, subscribeSession } from './session'
-import { isSendableMode } from './values'
 import { isNoChange } from './writeLockVerify'
 
 /** 一次核对的最长时间 */
@@ -368,10 +370,8 @@ export function checkSentRecord(r: SentRecord): string | null {
     const bad = check204Target(r.target)
     if (bad) return bad
   }
-  // 203 运行模式是枚举 OperatingMode：不变是 0（OPERATION_MODE_NONE），枚举里没有 -1（11/25 传 -1：后端报 unknown enum、504、没执行）→ -1 拒发
-  if (r.msg === 203 && r.target.systemMode === -1) return '运行模式为 -1（枚举里没有 -1，不变应传 0），未下发'
-  // 其他枚举外的值（1、7、-2 等）同样不发：只有 0（不变）和界面可选的模式（values.ts OPERATING_MODES）
-  if (r.msg === 203 && !isSendableMode(r.target.systemMode)) return `运行模式 ${String(r.target.systemMode)} 不是可选的模式，未下发`
+  // 统一控制（203）不登记核对数据（结果只看执行记录）；运行模式的枚举检查在 guard.ts（assertNoImplicitZero / assertWriteBodyEnums）
+  if (r.msg === 203) return '统一控制不登记核对数据，未下发'
   if (r.msg === 206) {
     if (!Array.isArray(r.roomIds) || !r.roomIds.length) return '没有读到目标房间，无法核对下发结果，未下发'
     if (r.roomIds.length > ROOM_IDS_MAX) return `目标房间超过 ${ROOM_IDS_MAX} 个，无法记录核对数据，未下发`
@@ -396,6 +396,8 @@ export function parseStored(raw: string | null, now = Date.now()): StoredLock | 
   if (r.sentAt + ttlMs <= now) return null // 已到期
   const rec = { msg: r.msg, deviceId: r.deviceId, target: r.target, ...(r.roomIds !== undefined ? { roomIds: r.roomIds } : {}) } as SentRecord
   if (!validRecord(rec)) return null
+  // 统一控制（203）不再登记核对数据（12/8：结果只看执行记录）：旧版本落盘的 203 锁没有核对器了，恢复时直接丢掉
+  if (rec.msg === 203) return null
   return r as unknown as StoredLock
 }
 
@@ -686,7 +688,7 @@ export function requireVerify(token: LockToken, fn: VerifyFn): void {
 
 /**
  * 读取凭据：读之前取，记下锁 token 与读取开始时的账号。读完只产出候选结果，交给 commitRead 统一提交。
- * 锁的 verify 与页面自己的回读（如统一控制下发后的第一次回读）走同一条提交路径
+ * 锁的 verify 与页面自己的回读走同一条提交路径
  */
 export interface ReadTicket { readonly token: LockToken; readonly account: Account }
 
@@ -832,6 +834,21 @@ export function release(token: LockToken): boolean {
   const ok = e.phase === 'held' || (e.outcome === 'fail' && (!e.sent || e.sendSettled))
   if (!ok) return false
   drop(e)
+  return true
+}
+
+/**
+ * 只作互斥、不做回读核对的下发（统一控制：结果只看后端的执行记录，12/8 需求）由调用方声明这次下发结束：放锁并发强制重读
+ * （设备状态可能已经变了，看着同一块屏的页面重读一次）。
+ * 只对「已认领或已登记发出、且 markSent 时没有登记核对数据」的锁生效：
+ * - 还没认领（held）的走 release / settle，不走这里；
+ * - 带核对数据的锁（201 / 204 / 206）一律拒绝：它们必须核对一致或到期才放，不能用这条路绕过核对。
+ * 返回是否放了锁。调用方漏调时锁照旧到有效期自动放开
+ */
+export function finishSent(token: LockToken): boolean {
+  const e = entryOf(token)
+  if (!e || e.phase === 'held' || e.record) return false
+  expire(e)
   return true
 }
 

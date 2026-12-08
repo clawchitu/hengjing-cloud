@@ -1,17 +1,14 @@
 // 共用写锁（src/api/writeLock.ts）的初始化：所有写锁核对器只在这一个文件里注册。
 // registerAllVerifiers 由 AppProvider 在原来调 setupUnifiedWriteLock 的位置调用（渲染期、按 QueryClient 只做一次，时机不比原来晚）：
 // 1. configureWriteLock({ resolveProject })（经 setupUnifiedWriteLock，只调一次）；
-// 2. 注册 203（统一控制 S12）核对器；201 / 206（温控 S9）仍在 OrgGate 的组织数据就绪后注册（时机同原来，见 registerThermostatVerifiersOnce），核对函数留在各自的 features 里；
+// 2. 统一控制没有核对器（12/8：结果只看后端的执行记录，不做回读核对）；201 / 206（温控 S9）在 OrgGate 的组织数据就绪后注册（时机同原来，见 registerThermostatVerifiersOnce），核对函数留在各自的 features 里；
 // 204（新风 S10c）的核对器同样只在本文件注册，和 201 / 206 同一个位置（OrgGate 在组织数据就绪后调，见 registerFreshAirVerifiersOnce）。
 // 3. 注册后补核对恢复的锁（项目列表 / 集成项目列表加载成功时的触发路径由 setupUnifiedWriteLock 的订阅保留）。
 import { useEffect } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useOrgScope } from '../data/org'
 import { registerVerifier } from '../api/writeLock'
-import { isMockMode } from '../api/config'
-import { mockUnifiedRead } from '../api'
-import { readUnifiedSnapshot } from '../features/unified/batch'
-import { recheckRestoredLocks, setupUnifiedWriteLock, verifier203 } from '../features/unified/lock'
+import { recheckRestoredLocks, setupUnifiedWriteLock } from '../features/unified/lock'
 import { verifier201, verifier206 } from '../features/thermostat/lockVerify'
 import { verifier204 } from '../features/freshAir/lockVerify'
 
@@ -22,7 +19,6 @@ export function registerAllVerifiers(qc: QueryClient): void {
   if (registered.has(qc)) return
   registered.add(qc)
   setupUnifiedWriteLock(qc)
-  registerVerifier(203, verifier203(isMockMode() ? (id) => mockUnifiedRead(id) : readUnifiedSnapshot))
   recheckRestoredLocks(qc)
 }
 

@@ -107,17 +107,6 @@ export const connections: Conn[] = [
 ]
 // = 46 devices: 42 online, 3 offline, 1 abnormal
 
-// ---------------------------------------------------------------- 统一控制 last run
-export const lastRun = {
-  rows: [
-    { name: '朝阳壹号院 A栋', code: 'PRJ-10241', status: 'success' as const, at: '2025-06-18 15:30:06' },
-    { name: '朝阳壹号院 B栋', code: 'PRJ-10242', status: 'success' as const, at: '2025-06-18 15:30:09' },
-    { name: '朝阳壹号院 C栋', code: 'PRJ-10243', status: 'unknown' as const, at: '2025-06-18 15:30:21' },
-    { name: '朝阳壹号院 会所', code: 'PRJ-10245', status: 'failure' as const, at: '2025-06-18 15:30:24' },
-    { name: '朝阳壹号院 E栋', code: 'PRJ-10246', status: 'success' as const, at: '2025-06-18 15:30:27' },
-  ],
-}
-
 // ---------------------------------------------------------------- 空气传感器
 /** pm25 / co2 are undefined when the sensor model has no such probe */
 export interface Sensor { id: string; room: string; floor: string; online: boolean; temp: number; hum: number; dew: number; pm25?: number; co2?: number; tag: '良好' | 'CO₂ 超标' | 'PM2.5 偏高' | '离线'; last?: string }

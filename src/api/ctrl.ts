@@ -379,7 +379,9 @@ export async function sendUnifiedCtrls(projects: readonly WriteProject[], query:
     { timeoutMs: getConfig().ctrlTimeoutMs, beforeSend: opts.beforeSend })
 }
 
-/** 批量统一控制执行记录（只读）；timeoutMs 不给用默认请求超时 */
-export function getUnifiedCtrlsRecords(filter: { batch_id?: string; project_id?: string } = {}, signal?: AbortSignal, timeoutMs?: number) {
+/** 批量统一控制执行记录（只读，接口按创建时间倒序）；timeoutMs 不给用默认请求超时 */
+export function getUnifiedCtrlsRecords(
+  filter: { page_options?: { page: number; limit: number }; batch_id?: string; project_id?: string; operator_id?: string } = {}, signal?: AbortSignal, timeoutMs?: number,
+) {
   return request<{ records?: Array<Record<string, unknown>>; total?: string | number }>('/ctrl/unified-ctrls-records', { body: filter, signal, timeoutMs })
 }

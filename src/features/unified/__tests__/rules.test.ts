@@ -2,7 +2,7 @@ import { MODE_UNCHANGED } from '@/api/ctrl'
 import { describe, expect, it } from 'vitest'
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '@/api/gen/ctrl200_pb.js'
 import { DEFAULT_TEMP_RANGE, MODE_OPTIONS, TEMP_MAX, TEMP_MIN, TEMP_STEP, TEXT } from '../constants'
-import { changedFields, isStoredQuery203, checkTemp, clampTemp, describeQuery, echoMismatches, echoVerdict, resolveTempRange, tempAvailability, validateUnified, type UnifiedContext } from '../rules'
+import { changedFields, checkTemp, clampTemp, describeQuery, isUnchanged203, resolveTempRange, tempAvailability, validateUnified, type UnifiedContext } from '../rules'
 import { KEEP_FRESH } from '@/api/__tests__/setDataFixtures'
 
 const ctx = (p: Partial<UnifiedContext> = {}): UnifiedContext => ({ projectId: 'p-0000000000000001', projectCode: '240829001', projectName: '测试项目0829', appCode: 1, online: true, ...p })
@@ -119,57 +119,15 @@ describe('其他校验', () => {
   })
 })
 
-describe('echoMismatches（逐字段核对）', () => {
-  const q = { systemSwitch: 1, systemMode: 100, roomSwitch: -1, roomTemp: 24.5, ...KEEP_FRESH }
-  it('只核对下发了的字段，一致时为空', () => {
-    expect(echoMismatches(q, { systemSwitch: 1, systemMode: 100, roomSwitch: 0, roomTemp: 24.500001 })).toEqual([])
-  })
-  it('不一致、没读到分别给出字段和说明', () => {
-    expect(echoMismatches(q, { systemSwitch: 0, systemMode: null, roomTemp: 22 })).toEqual([
-      { field: 'systemSwitch', kind: 'differ', message: TEXT.echoDiffer(TEXT.systemSwitch, TEXT.on, TEXT.off) },
-      { field: 'systemMode', kind: 'missing', message: TEXT.echoMissing(TEXT.systemMode) },
-      { field: 'roomTemp', kind: 'differ', message: TEXT.echoDiffer(TEXT.roomTemp, '24.5°C', '22°C') },
-    ])
-  })
-  it('不给键 = 回读接口读不到（未核对 unreadable）；给 null = 设备没回报（missing）', () => {
-    expect(echoMismatches({ systemSwitch: 1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }, { roomSwitch: null })).toEqual([
-      { field: 'systemSwitch', kind: 'unreadable', message: TEXT.echoUnreadable(TEXT.systemSwitch) },
-      { field: 'roomSwitch', kind: 'missing', message: TEXT.echoMissing(TEXT.roomSwitch) },
-    ])
-  })
-  it('逐房间核对：有读到不一致 → differ（标出几个房间）；有房间没回报 → 另记 missing；全部一致 → 空', () => {
-    const q2 = { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH }
-    expect(echoMismatches(q2, { roomSwitch: null, perRoom: { roomSwitch: [1, 0, null] } })).toEqual([
-      { field: 'roomSwitch', kind: 'differ', message: TEXT.echoDiffer(TEXT.roomSwitch, TEXT.on, TEXT.off) + TEXT.echoPart(3, 1) },
-      { field: 'roomSwitch', kind: 'missing', message: TEXT.echoMissing(TEXT.roomSwitch) },
-    ])
-    expect(echoMismatches(q2, { roomSwitch: null, perRoom: { roomSwitch: [1, null] } })).toEqual([{ field: 'roomSwitch', kind: 'missing', message: TEXT.echoMissing(TEXT.roomSwitch) }])
-    expect(echoMismatches(q2, { roomSwitch: null, perRoom: { roomSwitch: [] } })).toEqual([{ field: 'roomSwitch', kind: 'missing', message: TEXT.echoMissing(TEXT.roomSwitch) }])
-    expect(echoMismatches(q2, { roomSwitch: 1, perRoom: { roomSwitch: [1, 1] } })).toEqual([])
-    // 同一字段既有不一致、又有没回报：两条都记
-    expect(echoMismatches(q2, { roomSwitch: null, perRoom: { roomSwitch: [0, null] } }).map((m) => m.kind)).toEqual(['differ', 'missing'])
-  })
-  it('echoVerdict：有 differ → unchanged；只有 missing / unreadable → unverifiable；空 → applied', () => {
-    expect(echoVerdict([])).toBe('applied')
-    expect(echoVerdict([{ field: 'roomTemp', kind: 'differ', message: '' }])).toBe('unchanged')
-    // 混合：排序 B（Fable 11/25）结果未知 > 未变化 > 无法核对 > 已生效
-    expect(echoVerdict([{ field: 'roomSwitch', kind: 'missing', message: '' }, { field: 'roomTemp', kind: 'differ', message: '' }])).toBe('unchanged')
-    expect(echoVerdict([{ field: 'systemSwitch', kind: 'unreadable', message: '' }, { field: 'roomSwitch', kind: 'differ', message: '' }])).toBe('unchanged')
-    expect(echoVerdict([{ field: 'systemSwitch', kind: 'unreadable', message: '' }])).toBe('unverifiable')
-    // 有离线房间、没有不一致 → 结果未知
-    expect(echoVerdict([], { roomSwitch: 1, offline: 1 })).toBe('unknown')
-    // 有离线房间又有不一致：结果未知比未变化更不确定
-    expect(echoVerdict([{ field: 'roomSwitch', kind: 'differ', message: '' }], { offline: 1 })).toBe('unknown')
-  })
-  it('回读为空：所有下发字段都算没读到', () => {
-    expect(echoMismatches(q, null).map((m) => [m.field, m.kind])).toEqual([['systemSwitch', 'missing'], ['systemMode', 'missing'], ['roomTemp', 'missing']])
-  })
-  it('开关回读到异常值时显示原始数字', () => {
-    expect(echoMismatches({ systemSwitch: 0, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH }, { systemSwitch: 2 })[0].message).toBe(TEXT.echoDiffer(TEXT.systemSwitch, TEXT.off, '2'))
-  })
-  it('全是不变时不核对任何字段；changedFields 只列改了的', () => {
-    expect(echoMismatches({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH }, {})).toEqual([])
-    expect(changedFields(q)).toEqual(['systemSwitch', 'systemMode', 'roomTemp'])
+describe('changedFields / isUnchanged203', () => {
+  it('只列改了的字段：运行模式不变是 0，其余不变是 -1', () => {
+    expect(changedFields({ systemSwitch: 1, systemMode: 100, roomSwitch: -1, roomTemp: 24.5, ...KEEP_FRESH })).toEqual(['systemSwitch', 'systemMode', 'roomTemp'])
+    expect(changedFields({ systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })).toEqual([])
+    // 开关的 0 是「关」，是真实改动
+    expect(changedFields({ systemSwitch: 0, systemMode: MODE_UNCHANGED, roomSwitch: 0, roomTemp: -1, ...KEEP_FRESH })).toEqual(['systemSwitch', 'roomSwitch'])
+    expect(isUnchanged203('systemMode', 0)).toBe(true)
+    expect(isUnchanged203('systemMode', -1)).toBe(false)
+    expect(isUnchanged203('roomTemp', 0)).toBe(false)
   })
 })
 
@@ -177,21 +135,5 @@ describe('校验问题带固定代码', () => {
   it('issues 与 errors 一一对应', () => {
     const v = validateUnified({ roomTemp: 24, roomSwitch: 0 }, ctx({ online: false, appCode: 12 }))
     expect(v).toMatchObject({ ok: false, issues: [{ code: 'OFFLINE' }, { code: 'TEMP_DISABLED' }] })
-  })
-})
-
-describe('isStoredQuery203（页面存下的锁引用）', () => {
-  const q = (systemMode: unknown) => ({ systemSwitch: -1, systemMode, roomSwitch: 1, roomTemp: -1 })
-  it('运行模式 0（不变）和可选模式保留；旧版本（#60）存下的 -1、枚举外的值、缺字段、非数值丢掉', () => {
-    expect(isStoredQuery203(q(0))).toBe(true)
-    expect(isStoredQuery203(q(100))).toBe(true)
-    expect(isStoredQuery203(q(-1))).toBe(false)
-    expect(isStoredQuery203(q(7))).toBe(false)
-    // 11/26 停用的 9 种（曾经可下发，旧标签页里可能存着）：锁引用丢掉，行照常显示
-    for (const m of [6, 8, 9, 10, 11, 12, 13, 14, 15]) expect(isStoredQuery203(q(m)), String(m)).toBe(false)
-    for (const m of [2, 3, 4, 5]) expect(isStoredQuery203(q(m)), String(m)).toBe(true)
-    expect(isStoredQuery203(q('0'))).toBe(false)
-    expect(isStoredQuery203({ systemSwitch: -1, systemMode: 0, roomSwitch: 1 })).toBe(false)
-    expect(isStoredQuery203(null)).toBe(false)
   })
 })

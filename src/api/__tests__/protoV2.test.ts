@@ -8,7 +8,6 @@ import { toSettingsView } from '@/features/freshAir/model'
 import { realFreshAirSource } from '@/features/freshAir/source'
 import { ID_240829001, ID_260911001, R210_260911001_OLD } from '@/features/freshAir/__tests__/fixtures'
 import { toRoomViews } from '@/features/thermostat/model'
-import { readUnifiedSnapshot, summarizeRooms } from '@/features/unified/batch'
 import { setCurrentUserId } from '../auth'
 import { setConfig } from '../config'
 import { buildUnifiedCtrlSet, callCtrl, CTRL, decodeReply, encodeMessage, sendUnifiedCtrls, writeCtrl, type CtrlReply } from '../ctrl'
@@ -159,7 +158,6 @@ describe('12/8 测试服真实回包（只读，期望值来自按线格式逐�
     expect(toRoomViews(r).map((x) => [x.name, x.setTemp, x.windSpeed, x.connected, x.endModes.length])).toEqual([
       ['房间11', 26, 5, true, 3], ['房间12', 24.5, 3, true, 3], ['房间13', 28, 0, true, 3],
     ])
-    expect(summarizeRooms(r.data).perRoom?.roomTemp).toEqual([26, 28, 24.5])
     expect(matchRoomSet({ msg: 201, deviceId: 406658286, target: { temperature: 26 } }, r)).toMatchObject({ verdict: 'applied' })
   })
   it('260911001 的 210：露点 13、湿度 55；风速、开关没上线 = 0（低、关）；解码两次 sameRaw210 判相同', () => {
@@ -175,7 +173,6 @@ describe('12/8 测试服真实回包（只读，期望值来自按线格式逐�
   it('260911001（app_code 12）的 200 回包是 {}（没有 body）：空列表，不是读取失败', async () => {
     fakeBackend({ [R200]: () => json({}) })
     expect(await callCtrl(200, P1.id, {})).toEqual({ data: [] })
-    expect(await readUnifiedSnapshot(P1.id, new AbortController().signal)).toMatchObject({ rooms: 0, roomTemp: null })
   })
   it('240829001（app_code 1）的 210：照旧归为「不支持」，不是读取失败', async () => {
     fakeBackend({ [R210]: () => json({ body: LIVE_210_240829001 }) })
