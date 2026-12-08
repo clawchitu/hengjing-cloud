@@ -10,10 +10,11 @@ import { checkSentRecord, type StoredLock } from '@/api/writeLock'
 import { fakeBackend, json } from '@/api/__tests__/helpers'
 import { match204, record204, verifier204 } from '../lockVerify'
 import type { Raw210 } from '../model'
+import { flat210 } from '@/api/__tests__/setDataFixtures'
 
 const ID = 1514027092
 const U = (o: object = {}) => ({ id: ID, isConnected: true, ...o })
-const R = (o: Partial<Raw210> = {}): Raw210 => ({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: 13, humiditySet: 55, windSpeed: 1, switch: 1, canChange: true, ...o })
+const R = (o: object = {}): Raw210 => flat210({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: 13, humiditySet: 55, windSpeed: 1, switch: 1, canChange: true, ...o })
 const rec = (changes: Parameters<typeof buildRunningCtrlSet>[2]) => record204(buildRunningCtrlSet(ID, 'TXFS500', changes))
 
 describe('record204', () => {

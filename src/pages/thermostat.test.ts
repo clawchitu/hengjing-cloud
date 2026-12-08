@@ -26,6 +26,8 @@ import Layout from '../components/Layout'
 import { OrgGate } from '../app/OrgGate'
 import { __resetWriteLockForTests, configureWriteLock, lockOf as lockOfKey, subscribe as subscribeLock, acquire as acquireLock, release as releaseLock, STORAGE_PREFIX, verify as verifyLock, RETRY_DELAYS_MS } from '../api/writeLock'
 import Thermostat from './Thermostat'
+import { oldReply200 } from '../api/__tests__/oldWire'
+import { flat200 } from '../api/__tests__/setDataFixtures'
 
 beforeAll(() => {
   const proto = Element.prototype as unknown as Record<string, unknown>
@@ -56,7 +58,7 @@ const ENDS = [
 ]
 const ROOM = { id: 406658286, name: '客厅', temperature: 25.8, humidity: 51, dewPoint: 14.9, setTemp: 25.5, windSpeed: 3, eco: 0, switch: 1, mode: 0, isConnected: true, endModes: ENDS }
 const OFF_ROOM = { ...ROOM, id: 406658291, name: '主卧', switch: 0, setTemp: 26, windSpeed: 100, humidity: 65536, endModes: [ENDS[0]] }
-const reply200 = (rooms: object[]) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms }) })
+const reply200 = (rooms: object[]) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms.map(flat200) }) })
 /** 201 应答 success，并且设备真的按下发值生效（之后的 200 读到新值）。success 只算已下发，核对一致才算已生效 */
 const ok201 = (c?: Call) => {
   if (c) {
@@ -863,6 +865,30 @@ describe('下发状态机：确认后新读、写后新读、会话、期限', (
     expect(be.callsTo('/ctrl/room-temperature-data-get').length).toBeGreaterThan(before)
     expect(reads.some((i) => i > reads[before - 1] && i < w)).toBe(true) // 确认之后、201 之前有一次新的 200
     expect(body201(writes(be)[0]).endModes).toEqual([])
+  })
+
+  it('确认后新读到旧格式的 200、或设定温度的 SetData 整个缺失：不写', async () => {
+    const { setTemp: _t, ...noTemp } = ROOM
+    for (const next of [() => json({ body: oldReply200([ROOM]) }), () => reply200([noTemp, OFF_ROOM])]) {
+      let after = false
+      const be = backend({ '/ctrl/room-temperature-data-get': () => (after ? next() : reply200(rooms)), '/ctrl/room-temperature-set': ok201 })
+      toastLog = []
+      await draftAndSend()
+      after = true
+      await confirmOk()
+      await waitFor(() => expect(toasts()).toContain('未下发'))
+      expect(writes(be)).toHaveLength(0)
+      cleanup(); vi.unstubAllGlobals(); __resetWritesForTests(); rooms = [ROOM, OFF_ROOM]
+      __resetHttpForTests(); __resetSessionForTests(); __resetSessionViewForTests(); __resetCurrentForTests(); clearTokens()
+    }
+  })
+
+  it('页面打开时就是旧格式的 200：显示读取失败，不显示房间和数值', async () => {
+    const be = backend({ '/ctrl/room-temperature-data-get': () => json({ body: oldReply200([ROOM]) }) })
+    await open()
+    await screen.findByText(/房间温控数据读取失败/, {}, { timeout: 4000 })
+    expect(document.querySelectorAll('[data-room]')).toHaveLength(0)
+    expect(writes(be)).toHaveLength(0)
   })
 
   it('确认后不等轮询：设备的设定值 / 开关 / 连接已变 → 新读到后取消，不写', async () => {

@@ -1,5 +1,6 @@
 // 房间温控面板的视图模型：ctrl 200（RoomTemperatureDataGet）的一条房间 → 页面用的 RoomView。
 // 依据：docs/api/ctrl同步消息200-210.md 4.1、docs/plan-v1.md 1.2「房间温控面板」与文末后端答复、改动文档「房间温控面板」。
+// - set_temp、wind_speed 是嵌套消息 SetData，取 value；整个缺失 → null（没有这项数据），value 为 0 是真实的 0（src/api/setData.ts）；
 // - 65536 = 未初始化 / 无数据（后端答复⑪）→ null，页面隐藏该项；
 // - wind_speed：0–99 为档位（0 是有效读数，11/25 答复第 9 条），100 为自动（后端答复⑧），其他值没有含义 → null；
 // - end_modes 按数量动态显示：is_selected 决定蓝 / 灰，「开 / 关」取该末端自己的 switch（改动文档）；末端 switch 是状态显示，
@@ -9,6 +10,7 @@
 // - set_humi 按改动文档不再显示，这里也不映射；楼层文档无，去掉。
 import type { CtrlQuery, CtrlReply } from '@/api/ctrl'
 import { roomSwitchReported } from '@/api/config'
+import { setDataValue } from '@/api/setData'
 import { reading, setting } from '@/api/values'
 
 type RawRoom = CtrlReply<200>['data'][number]
@@ -100,8 +102,8 @@ export function toRoomView(r: RawRoom, opts: RoomViewOpts = {}): RoomView {
     temp: reading(r.temperature),
     humidity: reading(r.humidity),
     dew: reading(r.dewPoint),
-    setTemp: setTempOf(r.setTemp),
-    windSpeed: windOf(r.windSpeed),
+    setTemp: setTempOf(setDataValue(r.setTemp)),
+    windSpeed: windOf(setDataValue(r.windSpeed)),
     eco: ecoOf(r.eco),
     on: r.switch === 1,
     // 开关读数只有 0 / 1 才可信（-100、65536 等无效读数不能当成「关」）
@@ -202,12 +204,13 @@ export function summarize(rooms: readonly RoomView[]): RoomSummary {
 }
 
 /**
- * 页面用的房间读数 → 200 Reply 的形状（只填比对用到的字段）。演示数据核对用；读不到的值填 NaN（比对时按无效读数，无法核对）
+ * 页面用的房间读数 → 200 Reply 的形状（只填比对用到的字段）。演示数据核对用；读不到的设定温度不给 SetData、eco 填 NaN（比对时按无效读数，无法核对）。
+ * 演示数据的 min / max 给现行默认范围 16–30（现在没有地方读它们）
  */
 export function roomsAsReply(list: readonly RoomView[]): Pick<CtrlReply<200>, 'data'> {
   return {
     data: list.map((r) => ({
-      id: r.equipmentId, setTemp: r.setTemp ?? Number.NaN, eco: r.eco ?? Number.NaN, switch: r.on ? 1 : 0, isConnected: r.connected,
+      id: r.equipmentId, setTemp: r.setTemp === null ? undefined : { value: r.setTemp, min: 16, max: 30, allowAuto: false }, eco: r.eco ?? Number.NaN, switch: r.on ? 1 : 0, isConnected: r.connected,
       endModes: r.wireEndModes.map((m) => ({ ...m })),
     })) as unknown as CtrlReply<200>['data'],
   }

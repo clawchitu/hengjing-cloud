@@ -3,7 +3,9 @@
 // 下发时数值字段「不变」传 -1（后端 11/25 答复第 4 条，201 / 204 / 206 所有字段）；枚举字段用枚举里的不变值（203 的 system_mode = 0，见 ctrl.ts）。
 //
 // 比对口径（11/24 Fable 裁定；与统一控制 src/features/unified/batch.ts 的 summarizeRooms 同一套读数规则）：
-// - 200 的 switch、set_temp、eco 是 proto3 普通标量，值为 0 时线上本来就省略，解码出来的 0 就是真实读数，直接比对。
+// - 200 的 switch、eco 是 proto3 普通标量，值为 0 时线上本来就省略，解码出来的 0 就是真实读数，直接比对。
+// - 200 的 set_temp、210 的 dew_point / humidity_set 是嵌套消息 SetData，取 value（setData.ts）：SetData 在、value 省略是真实的 0；
+//   整个 SetData 缺失是没有这项数据，按读数无效处理（无法核对）。
 // - 逐字段四态（FieldResult）：
 //     applied 已生效（读到且一致）/ unchanged 未变化（读到但不一致：指令已下发、设备状态暂未变化，不等于失败）/
 //     unverifiable 无法核对 / unknown 结果未知（读数不可信：目标房间面板离线）。
@@ -25,6 +27,7 @@
 //   registerVerifier(206, async (rec, signal) => matchAllRoomsSwitch(rec, await callCtrl(200, rec.projectId, {}, { signal })))
 import type { CtrlReply } from './ctrl'
 import { roomSwitchReported } from './config'
+import { setDataValue } from './setData'
 import { INVALID_HOURLY, MODE_UNCHANGED, NO_DATA } from './values'
 import { isDeviceId, type FieldResult, type MatchDetail, type SentRecord } from './writeLock'
 
@@ -105,8 +108,8 @@ function matchEnds(want: string, room: Room): FieldResult {
 }
 
 /** 201 字段 → 200 读数 */
-const ROOM_READ: Record<string, (r: Room) => number> = {
-  temperature: (r) => r.setTemp,
+const ROOM_READ: Record<string, (r: Room) => number | undefined> = {
+  temperature: (r) => setDataValue(r.setTemp),
   eco: (r) => r.eco,
   switch: (r) => r.switch,
 }
@@ -165,11 +168,11 @@ export function matchAllRoomsSwitch(rec: Pick<SentRecord, 'msg' | 'target' | 'ro
 }
 
 type Running = Partial<Pick<CtrlReply<210>, 'id' | 'controlType' | 'dewPoint' | 'humiditySet' | 'windSpeed' | 'switch'>>
-/** 204 字段 → 210 读数 */
+/** 204 字段 → 210 读数；露点、湿度的 SetData 整个缺失时为 undefined（没有这项数据），不能当 0 */
 const RUNNING_READ: Record<string, (r: Running) => unknown> = {
   controlType: (r) => r.controlType ?? 0,
-  dewPoint: (r) => r.dewPoint ?? 0,
-  humiditySet: (r) => r.humiditySet ?? 0,
+  dewPoint: (r) => setDataValue(r.dewPoint),
+  humiditySet: (r) => setDataValue(r.humiditySet),
   windSpeed: (r) => r.windSpeed ?? 0,
   switch: (r) => r.switch ?? 0,
 }
@@ -187,7 +190,7 @@ const sameSetpoint = (a: number, b: number) => Math.abs(Math.round(a * 100) - Ma
  * - 回包 id 不等于目标设备 id（含空回包、只回了 #2 错误文案的回包）→ 全部无法核对。
  * - control_type / switch / wind_speed 是 proto3 标量，0 在线上省略，解码出的 0 是真实读数，直接比对；读到 -1、65536 或非有限数
  *   按设备没回报，记无法核对（同文件头口径；210 读到 -1 表示这一项不能设置，本来也不会下发它）。
- * - dew_point / humidity_set 读数为 -1（界面显示 --）、65536 或非有限数 → 无法核对；读数 control_type = -1（露点与湿度均不可控）时
+ * - dew_point / humidity_set 整个缺失、读数为 -1（界面显示 --）、65536 或非有限数 → 无法核对；读数 control_type = -1（露点与湿度均不可控）时
  *   这两项也无法核对。浮点按 0.05 比较（sameSetpoint：取整到 0.01 后比，正好差 0.05 判不一致）。
  * - 210 没有 is_connected：设备在线与否由调用方另读 202 判断并传入。connected 必须明确为 true 才比对，否则（false 或漏传）
  *   可核对字段记结果未知，同 201 的 isConnected !== true。
@@ -228,6 +231,7 @@ export const block204Field = (f: string) => `「${LABEL_204[f] ?? f}」不能设
  * 210 读数 → 每一项能不能设置（后端 11/25 答复第 5 条：210 读到 -1 表示这一项不能设置，前端把这一项限制成不能设置）：
  * - 某一项读到 -1：这一项不能设置（返回原因），其余项照常；
  * - control_type = -1（露点与湿度均不可控）：控制类型、露点设定、湿度设定三项都不能设置，风速和开关照常（方案 A11）；
+ * - 露点、湿度的 SetData 整个缺失：没有这项数据，这一项不能设置；
  * - 缺省 0 是真实读数，可以设置；65536、非有限数按没有读数显示 --，不因此禁用。
  * 返回 null 表示可以设置。界面（S10c 的 editBlock）按这个禁用对应控件；发送前 blocked204 再查一次
  */
@@ -236,7 +240,8 @@ export function settable204(reading: Running | null | undefined): Record<Field20
   const ct = r.controlType ?? 0
   const one = (f: Field204): string | null => {
     if (ct === -1 && (f === 'controlType' || f === 'dewPoint' || f === 'humiditySet')) return BLOCK_204_CONTROL_TYPE
-    return RUNNING_READ[f](r) === -1 ? BLOCK_204_NOT_SETTABLE : null
+    const v = RUNNING_READ[f](r)
+    return v === -1 || v === undefined ? BLOCK_204_NOT_SETTABLE : null
   }
   return Object.fromEntries(FIELDS_204.map((f) => [f, one(f)])) as Record<Field204, string | null>
 }

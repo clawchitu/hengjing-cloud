@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { encodeMessage } from '../api/ctrl'
 import * as pb from '../api/gen/ctrl200_pb.js'
 import { fakeBackend, json } from '../api/__tests__/helpers'
+import { flat210 } from '../api/__tests__/setDataFixtures'
 
 beforeAll(() => {
   const proto = Element.prototype as unknown as Record<string, unknown>
@@ -40,7 +41,7 @@ async function reloadWith(target: Record<string, number>, r210: () => object) {
     '/integrated-projects': () => json({ entities: [{ id: 'g1', code: '2', name: '五恒集成项目', distributor_id: 'D1', project_ids: [P12.id] }] }),
     '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '科希家研发苏州main' }] }),
     '/ctrl/fresh-dehumidifier-get': () => json({ body: encodeMessage(pb.FreshDehumidifierGetReplySchema, { data: [UNIT] }) }),
-    '/ctrl/running-ctrl-get': () => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, r210()) }),
+    '/ctrl/running-ctrl-get': () => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, flat210(r210())) }),
   })
   localStorage.setItem('hjc-project', P12.id)
   await signIn('u', 'pw', true)

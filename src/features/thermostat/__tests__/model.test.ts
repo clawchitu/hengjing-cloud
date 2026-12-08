@@ -5,6 +5,7 @@ import { decodeReply, encodeMessage, type CtrlReply } from '@/api/ctrl'
 import * as pb from '@/api/gen/ctrl200_pb.js'
 import { setConfig } from '@/api/config'
 import { orderRooms, summarize, toRoomViews, windLabel, windOf } from '../model'
+import { flat200 } from '@/api/__tests__/setDataFixtures'
 
 const room = (o: Record<string, unknown> = {}) => ({
   id: 406658286, name: '房间11', temperature: 22, humidity: 60, dewPoint: 13.9, setTemp: 25.5, setHumi: 50, windSpeed: 3, eco: 0,
@@ -18,7 +19,7 @@ const room = (o: Record<string, unknown> = {}) => ({
 })
 /** 编码成控制屏的 base64 再解码（与真实链路相同） */
 const roundTrip = (rooms: Record<string, unknown>[]) =>
-  decodeReply(pb.RoomTemperatureDataGetReplySchema, encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms })) as CtrlReply<200>
+  decodeReply(pb.RoomTemperatureDataGetReplySchema, encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms.map(flat200) })) as CtrlReply<200>
 
 describe('ctrl 200 → RoomView', () => {
   it('基本字段：设备 ID、名称、读数、设定温度、模式、开关、连接', () => {

@@ -15,7 +15,7 @@ import { base64Decode, base64Encode, BinaryReader, BinaryWriter, WireType } from
 import { getCurrentUserId } from './auth'
 import { getConfig } from './config'
 import { ApiError } from './errors'
-import { assertEnumsDefined, assertNoImplicitZero, type WriteOp, type WriteProject } from './guard'
+import { assertEnumsDefined, assertNoImplicitZero, type FRESH_203, type WriteOp, type WriteProject } from './guard'
 import { request, requestWrite } from './http'
 import { MODE_UNCHANGED } from './values'
 import { FeatureSet_FieldPresence } from '@bufbuild/protobuf/wkt'
@@ -140,6 +140,33 @@ function scanTopLevel(bytes: Uint8Array): { fields: Set<number>; field2?: string
   return { fields, field2 }
 }
 
+/**
+ * 200 / 210 的回包解码前逐字段核对线上类型（含嵌套消息），不符就抛错。
+ * 12/8 起 set_temp 等字段沿用原字段号、从 float / int32 换成了嵌套消息 SetData。生成的解码器不看线上类型，会把旧格式的数值字节当成长度来读：
+ * 有时抛错，有时悄悄解出 value = 0 并吞掉后面的字段。所以旧格式回包必须在这里拦下（读取失败），不能交给解码器
+ */
+const STRICT_WIRE: ReadonlySet<string> = new Set([pb.RoomTemperatureDataGetReplySchema.typeName, pb.RunningCtrlGetReplySchema.typeName])
+function scalarWire(t: ScalarType): WireType {
+  switch (t) {
+    case ScalarType.STRING: case ScalarType.BYTES: return WireType.LengthDelimited
+    case ScalarType.FLOAT: case ScalarType.FIXED32: case ScalarType.SFIXED32: return WireType.Bit32
+    case ScalarType.DOUBLE: case ScalarType.FIXED64: case ScalarType.SFIXED64: return WireType.Bit64
+    default: return WireType.Varint
+  }
+}
+function assertWireTypes(schema: DescMessage, bytes: Uint8Array): void {
+  const r = new BinaryReader(bytes)
+  while (r.pos < r.len) {
+    const [no, wt] = r.tag()
+    const f = schema.fields.find((x) => x.number === no)
+    const sub = f?.fieldKind === 'message' || (f?.fieldKind === 'list' && f.listKind === 'message') ? f.message : undefined
+    const want = sub ? WireType.LengthDelimited : f?.fieldKind === 'scalar' ? scalarWire(f.scalar) : undefined
+    if (want !== undefined && wt !== want) throw new Error(`${schema.typeName} #${no} 的线上类型是 ${wt}，应为 ${want}`)
+    if (sub) assertWireTypes(sub, r.bytes())
+    else r.skip(wt, no)
+  }
+}
+
 /** 解出 Reply；ctrl 业务失败时抛 ApiError('ctrl') */
 export function decodeReply(schema: DescMessage, body: string | undefined): unknown {
   const b64 = (body ?? '').replace(/\s+/g, '')
@@ -147,6 +174,7 @@ export function decodeReply(schema: DescMessage, body: string | undefined): unkn
   let msg: Record<string, unknown>
   try {
     bytes = b64 ? base64Decode(b64) : new Uint8Array()
+    if (STRICT_WIRE.has(schema.typeName)) assertWireTypes(schema, bytes)
     msg = toPlain(fromBinary(schema, bytes)) as Record<string, unknown>
   } catch (e) {
     if (e instanceof ApiError) throw e
@@ -261,8 +289,11 @@ export function buildRoomTemperatureSet(equipmentId: number, changes: Changes<20
   return assemble(201, { ...changes, equipmentId })
 }
 
-/** 203 统一控制：没改的开关、温度为 -1，没改的运行模式为 0（OPERATION_MODE_NONE，见 MODE_UNCHANGED） */
-export function buildUnifiedCtrlSet(changes: Changes<203, never> = {}): WriteQuery<203> {
+/**
+ * 203 统一控制：没改的开关、温度为 -1，没改的运行模式为 0（OPERATION_MODE_NONE，见 MODE_UNCHANGED）。
+ * 新风的 4 个字段（#5–#8）现在没有界面，不接受改动，恒为底板的 -1；发送边界再查一次（guard.ts FRESH_203）
+ */
+export function buildUnifiedCtrlSet(changes: Changes<203, (typeof FRESH_203)[number]> = {}): WriteQuery<203> {
   return assemble(203, { ...changes })
 }
 

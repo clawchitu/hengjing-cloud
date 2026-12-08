@@ -184,17 +184,24 @@ export function sameSettings(a: SettingsView, b: SettingsView): boolean {
   return FIELDS_204.every((f) => a.fields[f].state === b.fields[f].state && sameVal(f, a.fields[f].value, b.fields[f].value))
 }
 
-/** 210 的全部字段（含 name、can_change 与没改的项）；缺省按 proto3 默认值 */
-const RAW_FIELDS = ['id', 'name', 'controlType', 'dewPoint', 'humiditySet', 'windSpeed', 'switch', 'canChange'] as const
-const RAW_DEFAULT: Record<(typeof RAW_FIELDS)[number], unknown> = { id: 0, name: '', controlType: 0, dewPoint: 0, humiditySet: 0, windSpeed: 0, switch: 0, canChange: false }
+/** 210 的普通字段（含 name、can_change 与没改的项）；缺省按 proto3 默认值。露点、湿度是 SetData，见 sameSetData */
+const RAW_FIELDS = ['id', 'name', 'controlType', 'windSpeed', 'switch', 'canChange'] as const
+const RAW_DEFAULT: Record<(typeof RAW_FIELDS)[number], unknown> = { id: 0, name: '', controlType: 0, windSpeed: 0, switch: 0, canChange: false }
+/**
+ * 两份 SetData 相同：都缺失，或都在且 value、min、max 逐个严格相同。每次解码都是新对象，不能直接比引用；一边缺失、一边是 0 算不同。
+ * min / max 变了也算变化：用户确认的是当时的设定和可设范围，范围变了原来的目标值可能已经越界，宁可不发、让用户重新确认
+ */
+const sameSetData = (a: Raw210['dewPoint'], b: Raw210['dewPoint']) =>
+  (a && b ? (['value', 'min', 'max'] as const).every((k) => Object.is(a[k], b[k])) : !a && !b)
 /**
  * 两份 210 原始解码读数逐字段严格相同（预检用：确认时的读数 vs 确认后新读的读数）。
  * 不经视图折叠（control_type = -1 时露点 / 湿度在视图里是 null）、数值不取整，-1 / 65536 / -100 等按原值比；
- * 任何一项不同（含没改的项、name、can_change）都算变化。sameSettings 只给界面用
+ * 任何一项不同（含没改的项、name、can_change、露点和湿度的 min / max）都算变化。sameSettings 只给界面用
  */
 export function sameRaw210(a: Raw210 | null | undefined, b: Raw210 | null | undefined): boolean {
   if (!a || !b) return false
   return RAW_FIELDS.every((k) => Object.is(a[k] ?? RAW_DEFAULT[k], b[k] ?? RAW_DEFAULT[k]))
+    && sameSetData(a.dewPoint, b.dewPoint) && sameSetData(a.humiditySet, b.humiditySet)
 }
 
 // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ import { ctrlQuery } from '../query'
 import { clearTokens, writeTokens } from '../tokens'
 import { withUnchanged } from '../values'
 import { fakeBackend, json } from './helpers'
+import { KEEP_FRESH, sd } from './setDataFixtures'
 
 // 后端实体 id 与项目 code 不同：白名单按 code，请求体用 id
 const P1 = { id: '66cfd7959fb60d63c917fd0a', code: '240829001' }
@@ -17,6 +18,8 @@ const P2 = { id: '66d0aa11bb22cc33dd44ee55', code: '260911001' }
 
 const b64 = (bytes: Uint8Array) => base64Encode(bytes)
 /** 模拟后端：每 76 个字符换行 */
+/** 203 最小的合法 body：room_switch = 1 加新风 #5–#8 的 -1 */
+const BODY_203 = 'GAEo////////////ATD///////////8BPQAAgL9FAACAvw=='
 const wrap76 = (s: string) => s.replace(/(.{76})/g, '$1\n')
 const fieldNumbers = (bytes: Uint8Array) => {
   const r = new BinaryReader(bytes); const out: number[] = []
@@ -25,8 +28,8 @@ const fieldNumbers = (bytes: Uint8Array) => {
 }
 
 const ROOM = {
-  id: 406658286, name: '房间11', temperature: 22, humidity: 60, dewPoint: 13.5, setTemp: 25.5, setHumi: 0,
-  windSpeed: 3, eco: 0, switch: 1, mode: 1, isConnected: true,
+  id: 406658286, name: '房间11', temperature: 22, humidity: 60, dewPoint: 13.5, setTemp: { ...sd(25.5), allowAuto: false }, setHumi: { ...sd(0), allowAuto: false },
+  windSpeed: { ...sd(3), allowAuto: true }, eco: 0, switch: 1, mode: 1, isConnected: true,
   endModes: [
     { optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 },
     { optionName: '地冷', type: 3, isSelected: false, isChange: true, switch: 0 },
@@ -34,10 +37,10 @@ const ROOM = {
 }
 
 describe('ctrl 编解码', () => {
-  it('200 的 switch / set_temp 是普通 proto3 标量：值为 0 时不上线，解码为 0（关），是真实读数', () => {
+  it('200 的 switch 是普通 proto3 标量：值为 0 时不上线，解码为 0（关），是真实读数；set_temp 是 SetData，没给就是缺失，不是 0', () => {
     const r = decodeReply(pb.RoomTemperatureDataGetReplySchema, encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: [{ id: 1, name: '房间11', temperature: 22 }] })) as { data: Array<Record<string, unknown>> }
     expect(r.data[0].switch).toBe(0)
-    expect(r.data[0].setTemp).toBe(0)
+    expect(r.data[0].setTemp).toBeUndefined()
   })
 
   it('11 条消息都有路由和 Query/Reply；写消息正好是 201/203/204/206', () => {
@@ -62,7 +65,7 @@ describe('ctrl 编解码', () => {
       data: [{ ...ROOM, id: BigInt(ROOM.id) }],
     }))
     const inner = new BinaryReader(bytes); inner.tag()
-    expect(fieldNumbers(inner.bytes())).toEqual([1, 2, 3, 4, 5, 6, 8, 13, 14, 15, 15, 16])
+    expect(fieldNumbers(inner.bytes())).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 15, 16])
     const s = wrap76(b64(bytes))
     expect(s).toContain('\n')
     const r = decodeReply(pb.RoomTemperatureDataGetReplySchema, s) as { data: typeof ROOM[] }
@@ -83,7 +86,7 @@ describe('ctrl 编解码', () => {
   it('210 只有 #2 → 错误；正常 210 回复不误判', () => {
     const err = new BinaryWriter().tag(2, WireType.LengthDelimited).string('该软件类型不支持此控制').finish()
     expect(() => decodeReply(pb.RunningCtrlGetReplySchema, b64(err))).toThrow(expect.objectContaining({ kind: 'ctrl', message: '该软件类型不支持此控制' }))
-    const ok = encodeMessage(pb.RunningCtrlGetReplySchema, { id: 1, name: '新风1', controlType: -1, dewPoint: -1, humiditySet: -1, canChange: false })
+    const ok = encodeMessage(pb.RunningCtrlGetReplySchema, { id: 1, name: '新风1', controlType: -1, dewPoint: sd(-1), humiditySet: sd(-1), canChange: false })
     expect(decodeReply(pb.RunningCtrlGetReplySchema, ok)).toMatchObject({ id: 1, name: '新风1', controlType: -1 })
   })
 
@@ -168,7 +171,7 @@ describe('callCtrl', () => {
     setConfig({ apiBase: '/api', apiEnv: 'test' })
     const be = fakeBackend({ '/ctrl/unified-ctrls-send': () => json({ batch_id: 'b1', total: 2 }) })
     const q = buildUnifiedCtrlSet({ roomTemp: 26 })
-    expect(q).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: 26 })
+    expect(q).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: 26, ...KEEP_FRESH })
     await expect(sendUnifiedCtrls([P1, P2, { ...P1 }], q)).resolves.toEqual({ batch_id: 'b1', total: 2 })
     const body = be.calls[0].body as { project_ids: string[]; body: string; user_id?: string }
     expect(body.project_ids).toEqual([P1.id, P2.id])
@@ -291,9 +294,9 @@ describe('写防护按项目 code：201/203/204/206 与批量统一控制', () =
     await requestWrite('ctrl-206', [P1], b1)
     expect(be.calls[0].body).toEqual({ user_id: 'u1', body: 'CAE=', project_id: P1.id })
     expect(b1).toEqual({ user_id: 'u1', body: 'CAE=' })
-    const b2 = Object.assign(Object.create(null) as Record<string, unknown>, { body: 'GAE=' })
+    const b2 = Object.assign(Object.create(null) as Record<string, unknown>, { body: BODY_203 })
     await requestWrite('unified-ctrls-send', [P1, P2], b2)
-    expect(be.calls[1].body).toEqual({ body: 'GAE=', project_ids: [P1.id, P2.id] })
+    expect(be.calls[1].body).toEqual({ body: BODY_203, project_ids: [P1.id, P2.id] })
     expect(Object.keys(b2)).toEqual(['body'])
   })
 
@@ -304,8 +307,8 @@ describe('写防护按项目 code：201/203/204/206 与批量统一控制', () =
       await expect(requestWrite(op, [P1, P2], {})).rejects.toMatchObject({ kind: 'write_blocked' })
     }
     expect(be.calls).toHaveLength(0)
-    await requestWrite('unified-ctrls-send', [P1, P2], { body: 'GAE=' })
-    expect(be.calls[0].body).toEqual({ body: 'GAE=', project_ids: [P1.id, P2.id] })
+    await requestWrite('unified-ctrls-send', [P1, P2], { body: BODY_203 })
+    expect(be.calls[0].body).toEqual({ body: BODY_203, project_ids: [P1.id, P2.id] })
   })
 })
 
@@ -348,7 +351,7 @@ describe('写消息不依赖 proto 默认值', () => {
     expect(buildRoomTemperatureSet(1, { switch: null, eco: null } as never)).toMatchObject({ switch: -1, eco: -1 })
     expect(buildRoomTemperatureSet(1, undefined as never)).toMatchObject({ temperature: -1, switch: -1, endModes: [] })
     // 203 运行模式是枚举，不变是 0（OPERATION_MODE_NONE）；其余数值字段 -1
-    expect(buildUnifiedCtrlSet(undefined as never)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1 })
+    expect(buildUnifiedCtrlSet(undefined as never)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })
     expect(buildRunningCtrlSet(1, 'x', undefined as never)).toMatchObject({ controlType: -1, switch: -1 })
   })
 
@@ -432,7 +435,7 @@ describe('发送边界：直接调 requestWrite 也绕不过枚举检查', () =>
 
   it('#60 那条（-1）、枚举外（7）：发送边界按 schema 解码再查枚举，拒发', async () => {
     const be = fakeBackend(routes)
-    const bad = [MINUS1, encodeMessage(pb.UnifiedCtrlSetQuerySchema, { systemSwitch: -1, systemMode: 7, roomSwitch: 1, roomTemp: -1 })]
+    const bad = [MINUS1, encodeMessage(pb.UnifiedCtrlSetQuerySchema, { systemSwitch: -1, systemMode: 7, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })]
     for (const body of bad) {
       await expect(requestWrite('ctrl-203', [P1], { user_id: 'u1', body })).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/不在枚举/) })
       await expect(requestWrite('unified-ctrls-send', [P1, P2], { body })).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/不在枚举/) })
@@ -441,7 +444,7 @@ describe('发送边界：直接调 requestWrite 也绕不过枚举检查', () =>
   })
   it('非规范 base64（带空白、base64url、拼接）拒发；请求体带未知字段拒发', async () => {
     const be = fakeBackend(routes)
-    const ok = encodeMessage(pb.UnifiedCtrlSetQuerySchema, { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 })
+    const ok = encodeMessage(pb.UnifiedCtrlSetQuerySchema, { systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })
     for (const body of [ok + '\n', ` ${ok}`, ok.replace(/\//g, '_'), 'CAE=CAE=', 'CAE']) {
       await expect(requestWrite('ctrl-203', [P1], { user_id: 'u1', body }), JSON.stringify(body)).rejects.toMatchObject({ kind: 'write_blocked' })
     }
@@ -504,14 +507,14 @@ describe('11/25 事故回归：203 运行模式不变传 0（枚举 NONE），-1
     const be = fakeBackend(ok(203))
     await writeCtrl(203, P1, buildUnifiedCtrlSet({ roomSwitch: 1 }))
     const body = (be.calls[0].body as { body: string }).body
-    // 08 <-1> 18 01 25 <-1.0f>：没有 #2，后端解出 system_mode = 0 = OPERATION_MODE_NONE（不变）
-    expect(body).toBe('CP///////////wEYASUAAIC/')
-    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1 })
+    // 08 <-1> 18 01 25 <-1.0f>：没有 #2，后端解出 system_mode = 0 = OPERATION_MODE_NONE（不变）；后面是新风 #5–#8 的 -1
+    expect(body).toBe('CP///////////wEYASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL8=')
+    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })
   })
 
   it('#60 那种请求（system_mode = -1，枚举外）不发：writeCtrl 与批量统一控制都拒绝，不发请求', async () => {
     const be = fakeBackend({ ...ok(203), '/ctrl/unified-ctrls-send': () => json({ batch_id: 'b1' }) })
-    const q = { systemSwitch: -1, systemMode: -1, roomSwitch: 1, roomTemp: -1 } as never
+    const q = { systemSwitch: -1, systemMode: -1, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH } as never
     await expect(writeCtrl(203, P1, q)).rejects.toMatchObject({ kind: 'write_blocked' })
     await expect(writeCtrl(203, P1, buildUnifiedCtrlSet({ systemMode: -1 as never, roomSwitch: 1 }))).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/不在枚举|运行模式为 -1/) })
     await expect(sendUnifiedCtrls([P1], q)).rejects.toMatchObject({ kind: 'write_blocked' })

@@ -13,8 +13,8 @@ const ctrl: Record<string, () => string> = {
   'air-sensor-get': () => encodeMessage(CTRL[207].reply, { data: [{ name: 'KC2', id: 2042830592, temperature: 25.5, humidity: 55, pm25: 5, co2: 580, dewPoint: 15.8, isConnected: true }, { name: 'KC3', id: 2042830593, temperature: 65536, humidity: 65536, pm25: 65536, co2: 65536, dewPoint: 65536, isConnected: true }] }),
   'air-sensor-data-hour-get': () => encodeMessage(CTRL[208].reply, { data: [0, 1, 2].map((i) => ({ id: 1, date: Math.floor((now - i * 3600_000) / 3600_000) * 3600_000, hour: 1, temperature: 24 + i, humidity: 50, dewPoint: 13, co2: 500, pm25: 5 })) }),
   'room-temperature-data-get': () => encodeMessage(CTRL[200].reply, { data: [
-    { id: 406658286, name: '房间11', temperature: 22, humidity: 60, dewPoint: 13.9, setTemp: 21.5, windSpeed: 3, eco: 0, switch: 0, mode: 0, endModes: [{ optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 }], isConnected: true },
-    { id: 406658287, name: '房间12', temperature: 23, setTemp: 22, switch: 1, endModes: [{ optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 }], isConnected: false },
+    { id: 406658286, name: '房间11', temperature: 22, humidity: 60, dewPoint: 13.9, setTemp: { value: 21.5, min: 16, max: 30 }, setHumi: { value: 50, min: 30, max: 70 }, windSpeed: { value: 3, min: 1, max: 3, allowAuto: true }, eco: 0, switch: 0, mode: 0, endModes: [{ optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 }], isConnected: true },
+    { id: 406658287, name: '房间12', temperature: 23, setTemp: { value: 22, min: 16, max: 30 }, switch: 1, endModes: [{ optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 }], isConnected: false },
   ] }),
   'room-temperature-data-hour-get': () => '',
   'device-summary-get': () => encodeMessage(CTRL[205].reply, { data: [{ deviceName: 'HUB', model: '485', address: '1', connStatus: 1 }, { deviceName: 'KC2', model: 'x', address: '2', connStatus: 1 }, { deviceName: 'CS10', model: 'y', address: '3' }] }),

@@ -26,6 +26,7 @@ import { __resetSessionViewForTests } from '../data/session'
 import { __resetFreshAirForTests, FRESH_ROUTES, TEXT_CT_INVALID, TEXT_UNSUPPORTED, TEXT_WRITE_FORBIDDEN } from '../features/freshAir'
 import { ID_260911001, R202_240829001, R202_260911001, R210_240829001, R210_260911001 } from '../features/freshAir/__tests__/fixtures'
 import FreshAir, { TEXT_UNSUPPORTED_PANEL } from './FreshAir'
+import { flat210 } from '../api/__tests__/setDataFixtures'
 
 beforeAll(() => {
   const proto = Element.prototype as unknown as Record<string, unknown>
@@ -45,7 +46,7 @@ const R210 = '/ctrl/running-ctrl-get'
 
 type Handler = (call: Call, n: number) => Response | Promise<Response>
 const body202 = (data: object[]) => json({ body: encodeMessage(pb.FreshDehumidifierGetReplySchema, { data }) })
-const body210 = (v: object) => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, v) })
+const body210 = (v: object) => json({ body: encodeMessage(pb.RunningCtrlGetReplySchema, flat210(v)) })
 const ctrlError = (msg: string) => json({ body: base64Encode(new BinaryWriter().tag(2, WireType.LengthDelimited).string(msg).finish()) })
 const q210 = (c: Call) => (decodeReply(pb.RunningCtrlGetQuerySchema, (c.body as { body: string }).body) as { deviceId: bigint | number }).deviceId
 

@@ -10,11 +10,12 @@ import {
 } from '../edit'
 import { toSettingsView, type Raw210 } from '../model'
 import { ID_260911001, R210_260911001 } from './fixtures'
+import { flat210 } from '@/api/__tests__/setDataFixtures'
 
 const ID = 1514027092
 const CTX: FaCtx = { online: true, fresh: true, connected: true, writable: null }
-const raw = (o: Partial<Raw210> = {}): Raw210 => ({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: 13, humiditySet: 55, windSpeed: 2, switch: 1, canChange: true, ...o })
-const view = (o: Partial<Raw210> = {}) => toSettingsView(raw(o), ID)
+const raw = (o: object = {}): Raw210 => flat210({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: 13, humiditySet: 55, windSpeed: 2, switch: 1, canChange: true, ...o })
+const view = (o: object = {}) => toSettingsView(raw(o), ID)
 /** 所有字段 -1，只有 over 里的字段是真实值 */
 const minus1 = (over: object) => ({ id: ID, name: 'TXFS500', controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: -1, switch: -1, ...over })
 
@@ -166,11 +167,35 @@ describe('build204（唯一的组装点）', () => {
 
   it('sameRaw210：全部原始字段严格比较（不折叠、不取整，无效值按原值，缺省按 proto3 默认值）', () => {
     expect(sameRaw210(raw(), raw())).toBe(true)
-    expect(sameRaw210({ id: ID }, { id: ID, name: '', controlType: 0, dewPoint: 0, canChange: false })).toBe(true)
+    expect(sameRaw210({ id: ID }, { id: ID, name: '', controlType: 0, canChange: false })).toBe(true)
     for (const o of [{ dewPoint: 14 }, { dewPoint: 13.004 }, { name: 'X' }, { canChange: false }, { switch: 0 }, { id: 7 }]) expect(sameRaw210(raw(), raw(o))).toBe(false)
     expect(sameRaw210(raw({ controlType: -1, dewPoint: 13 }), raw({ controlType: -1, dewPoint: 14 }))).toBe(false)
     expect(sameRaw210(raw({ humiditySet: 65536 }), raw({ humiditySet: -100 }))).toBe(false)
     expect(sameRaw210(raw(), null)).toBe(false)
+  })
+
+  it('sameRaw210 比 SetData 的内容：同一份回包解码两次相同；value / min / max 任一不同、一边缺失一边是 0 都算变化', () => {
+    const decode = () => decodeReply(pb.RunningCtrlGetReplySchema, R210_260911001) as Raw210
+    expect(decode().dewPoint).not.toBe(decode().dewPoint)
+    expect(sameRaw210(decode(), decode())).toBe(true)
+    for (const f of ['dewPoint', 'humiditySet'] as const) {
+      const at = (d: Raw210['dewPoint']) => ({ ...raw(), [f]: d })
+      const base = { value: 12, min: 8, max: 16 }
+      expect(sameRaw210(at(base), at({ ...base }))).toBe(true)
+      for (const o of [{ value: 12.5 }, { min: 9 }, { max: 15 }]) expect(sameRaw210(at(base), at({ ...base, ...o }))).toBe(false)
+      expect(sameRaw210(at(undefined), at(undefined))).toBe(true)
+      expect(sameRaw210(at(undefined), at({ value: 0, min: 0, max: 0 }))).toBe(false)
+      expect(sameRaw210(at({ value: 0, min: 0, max: 0 }), at(undefined))).toBe(false)
+    }
+  })
+
+  it('露点的 SetData 整个缺失：不能改露点、不给 Query；缺失的是没改的项时，改风速照常', () => {
+    const r = raw({ controlType: 1, dewPoint: undefined })
+    const s = toSettingsView(r, ID)
+    expect(s.fields.dewPoint).toEqual({ state: 'invalid', value: null })
+    expect(toSettingsView(raw({ controlType: 1, dewPoint: 0 }), ID).fields.dewPoint).toEqual({ state: 'settable', value: 0 })
+    expect(build204(s, r, { ...newDraft(s), values: { dewPoint: 13 } }, CTX).ok).toBe(false)
+    expect(build204(s, r, editDraft(s, null, 'windSpeed', 1, CTX), CTX)).toMatchObject({ ok: true, changed: ['windSpeed'] })
   })
 
   it('sameSettings 比对整份读数；describeChanges 文案', () => {

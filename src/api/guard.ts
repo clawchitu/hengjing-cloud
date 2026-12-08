@@ -12,7 +12,7 @@ import { fromBinary, type DescMessage } from '@bufbuild/protobuf'
 import { base64Decode, base64Encode } from '@bufbuild/protobuf/wire'
 import { getConfig, type RuntimeConfig } from './config'
 import { ApiError } from './errors'
-import { isSendableMode } from './values'
+import { isSendableMode, UNCHANGED } from './values'
 import * as pb from './gen/ctrl200_pb.js'
 
 /** 写接口 → 路径（相对 apiBase） */
@@ -186,8 +186,15 @@ export const WRITE_QUERY_SCHEMAS: Readonly<Record<WriteOp, DescMessage>> = Objec
 export const BODY_206 = Object.freeze({ off: 'CAA=', on: 'CAE=' } as const)
 
 /**
+ * 203 / 批量统一控制里新风的 4 个字段（#5–#8，12/8 新增）。不控制必须显式传 -1：省略等于 0，而 0 是真实指令（关新风机、湿度控制）。
+ * 现在没有任何界面改它们，所以发送边界只认 -1，漏带（解出 0）和其他值一律拒发。统一控制接入新风时（H5）再放开
+ */
+export const FRESH_203 = Object.freeze(['freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const)
+
+/**
  * 发送边界的枚举检查（http.ts requestWrite 在发出前调用，直接调 requestWrite 也绕不过）：
- * 把 body（Query 的 base64，只认规范写法）按该写接口的 schema 解码：所有枚举字段必须在枚举里；203 / 批量统一控制的运行模式只能是 0（不变）或界面可选的模式。
+ * 把 body（Query 的 base64，只认规范写法）按该写接口的 schema 解码：所有枚举字段必须在枚举里；203 / 批量统一控制的运行模式只能是 0（不变）或界面可选的模式，
+ * 新风 4 个字段必须都是 -1（FRESH_203）。
  * body 缺失、不是字符串、为空、解不出来一律拒发；206 只认 BODY_206 的两种
  */
 export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
@@ -209,7 +216,9 @@ export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
     throw new ApiError('write_blocked', '写请求体无法按 proto 解码，未下发', { cause: e })
   }
   assertEnumsDefined(schema, decoded)
-  if ((op === 'ctrl-203' || op === 'unified-ctrls-send') && !isSendableMode(decoded.systemMode)) {
-    throw new ApiError('write_blocked', `运行模式 ${String(decoded.systemMode)} 不是可选的模式，未下发`)
+  if (op === 'ctrl-203' || op === 'unified-ctrls-send') {
+    if (!isSendableMode(decoded.systemMode)) throw new ApiError('write_blocked', `运行模式 ${String(decoded.systemMode)} 不是可选的模式，未下发`)
+    const bad = FRESH_203.find((k) => decoded[k] !== UNCHANGED)
+    if (bad) throw new ApiError('write_blocked', `统一控制字段 ${bad} 为 ${String(decoded[bad])}，不控制新风必须显式传 -1，未下发`)
   }
 }

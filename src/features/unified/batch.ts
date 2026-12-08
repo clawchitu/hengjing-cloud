@@ -22,6 +22,7 @@
 //   其他失败「控制屏在线检查失败，未下发，请重试」；403 单独标「未下发（当前账号无连接状态权限…）」、不标可重试
 import { callCtrl, type CtrlReply, type WriteQuery } from '@/api/ctrl'
 import { createRecordSender } from './records'
+import { setDataValue } from '@/api/setData'
 import { INVALID_HOURLY, NO_DATA } from '@/api/values'
 import { roomSwitchReported } from '@/api/config'
 import { ApiError } from '@/api/errors'
@@ -71,19 +72,20 @@ const same = (xs: Array<number | null>): number | null => (xs.length && xs.every
 /**
  * 200 的房间列表 → 快照。房间开关未上报（roomSwitchReported() 为 false，后端 11/25 答复第 1 条）时，逐房间开关读数一律记 null
  * （设备没回报 → 核对时无法核对），汇总的 roomSwitch 也是 null，不拿读到的 0 当「关」。汇总值：全部房间读到且一致才给值，否则为 null；perRoom 留逐房间读数，核对按房间逐个比。
- * switch / set_temp 是普通 proto3 标量：0 值服务端不编码，解码出来就是 0（关），按真实读数核对。
+ * switch 是普通 proto3 标量：0 值服务端不编码，解码出来就是 0（关），按真实读数核对。set_temp 是嵌套消息 SetData，取 value（0 同样是真实读数），
+ * 整个缺失记 null（没回报 → 无法核对）。
  * 没有房间条目（含 200 回包为空 {}）→ 无法核对。is_connected=false 的房间读数不可信：不参与核对，记 offline（结果未知）。
  * 系统开关 / 运行模式没有读接口，不给这两个键（核对时记「未核对」）
  */
 export function summarizeRooms(
-  rooms: ReadonlyArray<{ switch?: number; setTemp?: number; isConnected?: boolean }>, opts: { switchReported?: boolean } = {},
+  rooms: ReadonlyArray<{ switch?: number; setTemp?: { value: number }; isConnected?: boolean }>, opts: { switchReported?: boolean } = {},
 ): UnifiedSnapshot {
   const switchReported = opts.switchReported ?? roomSwitchReported()
   const online = rooms.filter((r) => r.isConnected !== false)
   // 开关只认 0 / 1，其他值按没回报（null → 无法核对）
   const sws = online.map((r) => (switchReported && (r.switch === 0 || r.switch === 1) ? r.switch : null))
   // 逐房间温度用原始读数核对（按 0.01 容差）；汇总值四舍五入到两位，只用于显示和整体比较
-  const ts = online.map((r) => num(r.setTemp))
+  const ts = online.map((r) => num(setDataValue(r.setTemp)))
   const shown = ts.map((v) => (v === null ? null : Math.round(v * 100) / 100))
   const snap: UnifiedSnapshot = { rooms: rooms.length, roomSwitch: same(sws), roomTemp: same(shown), perRoom: { roomSwitch: sws, roomTemp: ts } }
   if (online.length < rooms.length) snap.offline = rooms.length - online.length

@@ -25,6 +25,7 @@ import { setCurrentUserId } from '../api/auth'
 import { __resetWriteLockForTests, lockOf, OTHER_ACCOUNT_TEXT, RETRY_DELAYS_MS, STORAGE_PREFIX } from '../api/writeLock'
 import { TEXT } from '../features/unified/constants'
 import { RECORD_TEXT } from '../features/unified/records'
+import { KEEP_FRESH, sd } from '../api/__tests__/setDataFixtures'
 
 beforeAll(() => {
   const proto = Element.prototype as unknown as Record<string, unknown>
@@ -48,7 +49,7 @@ const GROUPS = [
   { id: 'g2', code: '3', name: '独立空气系统', distributor_id: 'D1', project_ids: ['p2'] },
   { id: 'g3', code: '4', name: '空气单机', distributor_id: 'D1', project_ids: ['p4'] },
 ]
-const rooms = (sw: number, t: number) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: [{ id: 1, name: '客厅', switch: sw, setTemp: t, isConnected: true }, { id: 2, name: '主卧', switch: sw, setTemp: t, isConnected: true }] }) })
+const rooms = (sw: number, t: number) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: [{ id: 1, name: '客厅', switch: sw, setTemp: sd(t), isConnected: true }, { id: 2, name: '主卧', switch: sw, setTemp: sd(t), isConnected: true }] }) })
 const reply = (success: boolean, msg = '') => json({ body: encodeMessage(pb.UnifiedCtrlSetReplySchema, { success, msg }) })
 
 type Handler = (c: Call, n: number) => Response | Promise<Response>
@@ -253,7 +254,7 @@ describe('运行模式只有 5 种（后端 11/26 08:34）', () => {
     await click(within(dlg).getByRole('button', { name: '确认下发' }))
     await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1))
     const body = be.callsTo('/ctrl/unified-ctrls-send')[0].body as { body: string }
-    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: value, roomSwitch: -1, roomTemp: -1 })
+    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: value, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })
     // 运行模式没有回读：结果卡和「下发核对」都显示「已下发，正在核对…」（写锁按有效期放开）
     const card = await screen.findByRole('region', { name: '最近一次执行结果' }, { timeout: 3000 })
     await waitFor(() => expect(card.textContent).toContain(TEXT.verifying))
@@ -289,7 +290,7 @@ describe('温度黑名单：只禁 8、12 和缺失，其他类型按 1 处理�
     await click(within(dlg).getByRole('button', { name: '确认下发' }))
     await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1))
     const body = be.callsTo('/ctrl/unified-ctrls-send')[0].body as { body: string }
-    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: 26.5 })
+    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: 26.5, ...KEEP_FRESH })
   })
   it.each([
     ['控制屏未连接（503 code 14）', () => json({ code: 14, message: '控制屏消息发送失败' }, 503), '未下发（控制屏未连接）'],
@@ -467,7 +468,7 @@ describe('下发', () => {
     // 结果从执行记录读：按这次的 batch_id 查；不再调 203
     expect(be.callsTo('/ctrl/unified-ctrls-records').map((c) => c.body)).toContainEqual({ batch_id: 'B1' })
     expect(be.calls.filter((c) => c.url.endsWith('/ctrl/unified-ctrl-set'))).toHaveLength(0)
-    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: 26.5 })
+    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body.body)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: 26.5, ...KEEP_FRESH })
     expectFourCells(badge)
     const card = screen.getByRole('region', { name: '最近一次执行结果' })
     // 卡片里只有标题和四列表格：没有任何说明、没有计数汇总
@@ -668,7 +669,7 @@ describe('下发', () => {
 
   it('200 里房间没有 switch 字段（0 值不编码）→ 按「关」核对：下发开启 → 未变化（测试服 240829001 那次）', async () => {
     fakeClock()
-    const noSwitch = () => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: [{ id: 1, name: '房间11', setTemp: 26, isConnected: true }, { id: 2, name: '房间13', setTemp: 26, isConnected: true }] }) })
+    const noSwitch = () => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: [{ id: 1, name: '房间11', setTemp: sd(26), isConnected: true }, { id: 2, name: '房间13', setTemp: sd(26), isConnected: true }] }) })
     backend({ '/ctrl/room-temperature-data-get': noSwitch, '/ctrl/unified-ctrl-set': () => reply(true) })
     await click(okIn(await prepare()))
     await runRetries() // 把自动再核对（5 / 20 / 60 秒）跑完，再断言最终显示
@@ -934,7 +935,7 @@ describe('下发', () => {
 
   it('下发后回读时房间离线（is_connected=false）、旧值碰巧一致 → 结果未知，不报已生效', async () => {
     fakeClock()
-    const off = () => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: [{ id: 1, name: '客厅', switch: 1, setTemp: 26.5, isConnected: false }, { id: 2, name: '主卧', switch: 1, setTemp: 26.5, isConnected: true }] }) })
+    const off = () => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: [{ id: 1, name: '客厅', switch: 1, setTemp: sd(26.5), isConnected: false }, { id: 2, name: '主卧', switch: 1, setTemp: sd(26.5), isConnected: true }] }) })
     let be!: ReturnType<typeof backend>
     be = backend({ '/ctrl/room-temperature-data-get': () => (be.callsTo('/ctrl/unified-ctrls-send').length ? off() : rooms(0, 26)), '/ctrl/unified-ctrl-set': () => reply(true) })
     await click(okIn(await prepare()))

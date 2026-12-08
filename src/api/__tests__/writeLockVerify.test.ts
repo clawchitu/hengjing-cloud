@@ -4,13 +4,14 @@ import { describe, expect, it } from 'vitest'
 import { decodeReply, encodeMessage, type CtrlReply } from '../ctrl'
 import * as pb from '../gen/ctrl200_pb.js'
 import { describeFields, isNoChange, isVerifiableField, matchAllRoomsSwitch, matchRoomSet, verdictOf, VERIFIABLE_FIELDS } from '../writeLockVerify'
+import { flat200 } from './setDataFixtures'
 
-const room = (o: Partial<CtrlReply<200>['data'][number]> = {}) => ({
+const room = (o: object = {}) => flat200({
   id: 406658286, name: '房间11', temperature: 22, humidity: 60, dewPoint: 13.9, setTemp: 24.5, setHumi: 0, windSpeed: 3, eco: 0, switch: 1, mode: 0, endModes: [], isConnected: true, ...o,
 })
-const reply = (...rooms: ReturnType<typeof room>[]) => ({ data: rooms }) as CtrlReply<200>
+const reply = (...rooms: ReturnType<typeof room>[]) => ({ data: rooms }) as unknown as CtrlReply<200>
 /** 走一遍真实的 proto3 编解码（值为 0 的字段在线上省略） */
-const wire = (...rooms: object[]) => decodeReply(pb.RoomTemperatureDataGetReplySchema, encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms })) as CtrlReply<200>
+const wire = (...rooms: object[]) => decodeReply(pb.RoomTemperatureDataGetReplySchema, encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: rooms.map(flat200) })) as CtrlReply<200>
 const D = 406658286
 const set = (target: Record<string, number>, r: CtrlReply<200> | Pick<CtrlReply<200>, 'data'>) => matchRoomSet({ msg: 201, deviceId: D, target }, r as CtrlReply<200>)
 

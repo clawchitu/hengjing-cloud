@@ -20,7 +20,7 @@ describe('核对数据', () => {
   it('读数转换：开 → 1、关 → 0；读不到的设定温度 / 节能填 NaN（比对时算无效读数）', () => {
     const r = raw(room({ on: false, setTemp: null, eco: null })).data[0]
     expect(r).toMatchObject({ id: 7, switch: 0, isConnected: true })
-    expect(Number.isNaN(r.setTemp)).toBe(true)
+    expect(r.setTemp).toBeUndefined()
     expect(Number.isNaN(r.eco)).toBe(true)
     expect(raw(room()).data[0].switch).toBe(1)
   })

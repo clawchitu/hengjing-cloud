@@ -1,6 +1,7 @@
 // 新风页的视图模型（S10a）：ctrl 202（新风 / 除湿机状态）的一条 → UnitView；ctrl 210（运行控制参数）→ SettingsView。
 // 依据：docs/api/ctrlcb.proto、docs/api/实测记录-1125-新风天气.md、docs/plan-s10-s7.md「S10a」与 2.3、后端 11/25 答复。
 // - 0 是有效读数（proto3 标量为 0 时线上省略，解码为 0；后端答复第 9 条）；-100 是无效值；65536 是未初始化（无数据）；
+// - 210 的 dew_point、humidity_set 是嵌套消息 SetData，取 value；整个缺失是没有这项数据（invalid，显示 --），不是 0；
 // - 210 读到 -1：这一项不能设置（后端答复第 5 条），前端禁用这一项；control_type = -1（露点与湿度均不可控）时，
 //   控制类型、露点设定、湿度设定三项不能设置（与 src/api/writeLockVerify.ts 的 settable204 一致），风速、开关照常
 //   （后端答复第 5 条、plan 2.3；S10a 时「整个写入口禁用」的临时口径已撤掉）。control_type 是无效读数（-100、65536、枚举外）时
@@ -9,6 +10,7 @@
 // - 设备 id 只从 202 取。202 里 id 不是正整数、或同一 id 出现多次的条目，deviceId 记为 null（不能拿去读 210）。
 // 这一段没有写函数，也不组装 204。
 import type { CtrlReply } from '@/api/ctrl'
+import { setDataValue } from '@/api/setData'
 import { INVALID_HOURLY, NO_DATA, setting, UNCHANGED } from '@/api/values'
 import { isDeviceId } from '@/api/writeLock'
 import { BLOCK_204_CONTROL_TYPE, BLOCK_204_NOT_SETTABLE, FIELDS_204, type Field204 } from '@/api/writeLockVerify'
@@ -100,7 +102,7 @@ export function toUnitViews(raw: Partial<Raw202> | null | undefined): UnitView[]
  * 210 每个可设置字段的标注（给 S10b 界面用）：
  * - settable：可以设置，value 是读数（0 有效）；
  * - unsettable：读到 -1（或因 control_type 为 -1 或无效读数而连带不能设置，只涉及露点、湿度），value 为 null，界面禁用这一项、显示 --；
- * - invalid：-100、65536、非有限数、枚举外的值，value 为 null，显示 --。
+ * - invalid：露点、湿度的 SetData 整个缺失，或 -100、65536、非有限数、枚举外的值，value 为 null，显示 --。
  */
 export type FieldState = 'settable' | 'unsettable' | 'invalid'
 export interface SettingField { state: FieldState; value: number | null }
@@ -113,11 +115,14 @@ export interface SettingsView {
   canChange: boolean
 }
 
+/** 210 里是 SetData 的两项 */
+const isSetpoint = (f: Field204) => f === 'dewPoint' || f === 'humiditySet'
 const ENUMS: Partial<Record<Field204, Readonly<Record<number, string>>>> = { controlType: CONTROL_TYPES, windSpeed: WIND_SPEEDS_210, switch: SWITCHES_210 }
 
-/** 单个字段：-1 → unsettable；-100、65536、非有限数、枚举外 → invalid；其余 settable */
+/** 单个字段（露点、湿度传 SetData 的 value）：-1 → unsettable；-100、65536、非有限数、枚举外 → invalid；其余 settable */
 export function fieldOf(f: Field204, v: unknown): SettingField {
-  const n = typeof v === 'number' ? v : 0 // proto3 缺省 = 0（真实读数）
+  // 普通标量缺省 = 0（真实读数）；露点、湿度没有值 = SetData 整个缺失，没有这项数据
+  const n = typeof v === 'number' ? v : isSetpoint(f) ? Number.NaN : 0
   if (n === UNCHANGED) return { state: 'unsettable', value: null }
   if (!Number.isFinite(n) || n === NO_DATA || n === INVALID_HOURLY) return { state: 'invalid', value: null }
   const e = ENUMS[f]
@@ -159,7 +164,7 @@ export class SettingsMismatch extends Error {
 
 export function toSettingsView(raw: Raw210 | null | undefined, deviceId: number): SettingsView {
   if (!raw || !isDeviceId(deviceId) || raw.id !== deviceId) throw new SettingsMismatch(deviceId, raw?.id)
-  const fields = Object.fromEntries(FIELDS_204.map((f) => [f, fieldOf(f, raw[f])])) as Record<Field204, SettingField>
+  const fields = Object.fromEntries(FIELDS_204.map((f) => [f, fieldOf(f, isSetpoint(f) ? setDataValue(raw[f]) : raw[f])])) as Record<Field204, SettingField>
   const ct = fields.controlType
   // control_type = -1：控制类型、露点、湿度连带不能设置（同 settable204）；control_type 无效时露点、湿度也连带禁用（界面更严）。
   // 风速、开关不受 control_type 影响。本身是无效读数的保留 invalid，只把可设置的改成不可设置

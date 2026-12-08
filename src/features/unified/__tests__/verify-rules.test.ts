@@ -20,10 +20,12 @@ import { createUnifiedBatch, readUnifiedSnapshot, type BatchProject, type BatchS
 import { match203, verifiable203 } from '../lock'
 import { createUnifiedController, type UnifiedState } from '../machine'
 import type { UnifiedContext, UnifiedDraft } from '../rules'
+import { oldReply200 } from '@/api/__tests__/oldWire'
+import { flat200 } from '@/api/__tests__/setDataFixtures'
 
 const CTX: UnifiedContext = { projectId: 'p1', projectCode: '240829001', projectName: '测试项目', appCode: 1, online: true }
 type Room = { switch?: number; setTemp?: number; isConnected?: boolean }
-const roomsBody = (data: Room[]) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: data.map((r, i) => ({ id: i + 1, name: `房间${i + 1}`, ...r })) }) })
+const roomsBody = (data: Room[]) => json({ body: encodeMessage(pb.RoomTemperatureDataGetReplySchema, { data: data.map((r, i) => ({ id: i + 1, name: `房间${i + 1}`, ...flat200(r) })) }) })
 const OFF2: Room[] = [{ switch: 0, setTemp: 26, isConnected: true }, { switch: 0, setTemp: 26, isConnected: true }]
 const ON2: Room[] = [{ switch: 1, setTemp: 26, isConnected: true }, { switch: 1, setTemp: 26, isConnected: true }]
 
@@ -50,6 +52,23 @@ async function run(draft: UnifiedDraft, readBack: (id: string, s: AbortSignal) =
   return end
 }
 const kinds = (s: UnifiedState<UnifiedSnapshot>) => ('mismatches' in s ? s.mismatches.map((m) => [m.field, m.kind]) : null)
+
+describe('12/8 新格式', () => {
+  it('下发前读到旧格式的 200：读取失败，不下发', async () => {
+    fakeBackend({ '/ctrl/room-temperature-data-get': () => json({ body: oldReply200([{ id: 1, setTemp: 26, switch: 1, isConnected: true }]) }) })
+    const send = vi.fn(async () => ({ success: true, msg: '' }))
+    const ctl = createUnifiedController<UnifiedSnapshot>({ getContext: () => CTX, readBack: readUnifiedSnapshot, toEcho: (s) => s, send, log: () => {} })
+    ctl.request({ roomTemp: 24 })
+    expect(await ctl.confirm()).toMatchObject({ status: 'failure', outcome: 'not-sent' })
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('下发后回读：设定温度的 SetData 整个缺失 → 无法核对；SetData 在、值为 0 → 未变化', async () => {
+    backendWith(() => roomsBody([{ switch: 1, isConnected: true }]))
+    expect((await run({ roomTemp: 24 })).status).toBe('unverifiable')
+    backendWith(() => roomsBody([{ switch: 1, setTemp: 0, isConnected: true }]))
+    expect((await run({ roomTemp: 24 })).status).toBe('unapplied')
+  })
+})
 
 describe('无法核对的三种情况（不能判成已生效或未变化）', () => {
   it('a. 200 里没有房间条目（data: []）→ 无法核对', async () => {
