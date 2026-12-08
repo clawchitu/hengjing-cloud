@@ -107,5 +107,5 @@ export const projects: Project[] = [
 
 export const dealerOf = (groupId: string) => groups.find((g) => g.id === groupId)?.dealerId
 export const isStandalone = (p: Pick<Project, 'programCode'>) => realIsStandalone(p)
-/** 有房间温控：与真实口径同一来源（capabilities.ts：8、12 没有房间） */
+/** 有房间温控：与真实口径同一来源（capabilities.ts：12 没有房间） */
 export const hasRooms = (p: Pick<Project, 'programCode'>) => realHasRooms(p)

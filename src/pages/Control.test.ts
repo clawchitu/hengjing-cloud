@@ -274,7 +274,7 @@ describe('运行模式只有 5 种（后端 11/26 08:34）', () => {
   })
 })
 
-describe('温度黑名单：只禁 8、12 和缺失，其他类型按 1 处理（负责人 11/26 08:47）', () => {
+describe('温度黑名单：只禁 12 和缺失，其他类型按 1 处理（负责人 11/26 08:47）', () => {
   const as = (app_code: string | undefined, extra: Record<string, Handler> = {}) => backend({
     ...extra,
     '/ctrl/projects': () => json({ project_entities: PROJECTS.map((p) => (p.id === 'p1' ? { ...p, app_code } : p)) }),

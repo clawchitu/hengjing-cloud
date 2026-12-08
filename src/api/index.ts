@@ -155,7 +155,7 @@ const mockUnifiedOf = (id: string) => {
   if (!s) mockUnified.set(id, (s = { roomSwitch: 1, roomTemp: 26 }))
   return s
 }
-/** 演示：回读（对应 ctrl 200 整理后的快照）。8、12 没有房间（capabilities.ts） */
+/** 演示：回读（对应 ctrl 200 整理后的快照）。12 没有房间（capabilities.ts） */
 export const mockUnifiedRead = (projectId: string): Promise<{ rooms: number; roomSwitch: number | null; roomTemp: number | null }> => {
   if (!__HJC_MOCK__) return Promise.reject(new Error('回读不可用'))
   const p = O.projects.find((x) => x.id === projectId)
