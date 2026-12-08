@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useSt
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   faCloudSun, faLayerGroup, faSliders, faLeaf, faTemperatureHalf, faFan, faSitemap, faRightFromBracket,
-  faChevronRight, faMagnifyingGlass, faHouse, faPlugCircleXmark, faTriangleExclamation, faClipboardList, faBell,
+  faChevronRight, faMagnifyingGlass, faHouse, faPlugCircleXmark, faTriangleExclamation, faClockRotateLeft, faBell,
 } from '@fortawesome/free-solid-svg-icons'
 import { Avatar, Icon, LogoMark } from './legacy'
 import { SiteFooter } from './Icp'
@@ -28,7 +28,7 @@ export const NAV_MAIN = [
   { to: '/groups', label: '集成项目', icon: faLayerGroup },
   { to: '/control', label: '统一控制', icon: faSliders },
   { to: '/alarms', label: '故障报警', icon: faTriangleExclamation },
-  { to: '/logs', label: '操作日志', icon: faClipboardList },
+  { to: '/logs', label: '操作日志', icon: faClockRotateLeft },
 ]
 export interface ProjectNavItem {
   to: string
@@ -44,8 +44,8 @@ export const NAV_PROJECT: readonly ProjectNavItem[] = [
   { to: '/thermostat', label: '房间温控面板', icon: faTemperatureHalf },
   // app_code 8 没有新风机菜单（后端 12/8）
   { to: '/fresh-air', label: '新风除湿机', icon: faFan, has: (c) => c.freshAirPage },
-  { to: '/connections', label: '设备连接状态', icon: faSitemap },
   { to: '/project-alarms', label: '故障报警', icon: faBell, offlineOk: true },
+  { to: '/connections', label: '设备连接状态', icon: faSitemap },
 ]
 const ALL = [...NAV_MAIN, ...NAV_PROJECT]
 /** 项目数据菜单里当前项目能看到的项（按应用类型隐藏） */
@@ -241,11 +241,7 @@ function NoSuchPage({ p, title }: { p: Project; title: string }) {
   return (
     <div className="page">
       <div className="page-head"><div><h1>{title}</h1><div className="sub">{p.name}</div></div></div>
-      <Card className="placeholder" role="status">
-        <div className="ph-ico"><Icon icon={faFan} /></div>
-        <h3>该应用类型没有{title}</h3>
-        <p>「{p.name}」的应用类型不包含{title}，请从左侧菜单选择其他页面。</p>
-      </Card>
+      <div className="empty-fav" role="status"><b>该项目没有{title}</b><small>请从左侧选择其它页面</small></div>
     </div>
   )
 }

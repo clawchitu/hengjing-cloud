@@ -6,5 +6,5 @@ import { useCurrentProject } from '../data/org'
 
 export default function ProjectAlarms() {
   const { project } = useCurrentProject()
-  return <PagePlaceholder title="故障报警" sub={project?.name} icon={faBell} />
+  return <PagePlaceholder title="故障报警" sub={project ? `${project.name} · 当前项目未结束的故障` : undefined} icon={faBell} />
 }

@@ -9,8 +9,8 @@ export function PagePlaceholder({ title, sub, icon }: { title: string; sub?: str
       <div className="page-head"><div><h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div></div>
       <Card className="placeholder" role="status">
         <div className="ph-ico"><Icon icon={icon} /></div>
-        <h3>{title}功能开发中</h3>
-        <p>入口已就位，页面内容即将上线。</p>
+        <h3>{title}</h3>
+        <p>功能开发中</p>
       </Card>
     </div>
   )

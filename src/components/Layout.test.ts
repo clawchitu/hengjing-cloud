@@ -79,7 +79,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setCon
 describe('菜单表', () => {
   it('主菜单 5 项：新增「故障报警」「操作日志」；项目数据 5 项：新增「故障报警」', () => {
     expect(NAV_MAIN.map((n) => [n.label, n.to])).toEqual([['欢迎首页', '/home'], ['集成项目', '/groups'], ['统一控制', '/control'], ['故障报警', '/alarms'], ['操作日志', '/logs']])
-    expect(NAV_PROJECT.map((n) => [n.label, n.to])).toEqual([['室内空气传感器', '/sensors'], ['房间温控面板', '/thermostat'], ['新风除湿机', '/fresh-air'], ['设备连接状态', '/connections'], ['故障报警', '/project-alarms']])
+    expect(NAV_PROJECT.map((n) => [n.label, n.to])).toEqual([['室内空气传感器', '/sensors'], ['房间温控面板', '/thermostat'], ['新风除湿机', '/fresh-air'], ['故障报警', '/project-alarms'], ['设备连接状态', '/connections']])
   })
   it('路由前缀互不包含（面包屑按 startsWith 找当前页）', () => {
     const tos = [...NAV_MAIN, ...NAV_PROJECT].map((n) => n.to)
@@ -87,7 +87,7 @@ describe('菜单表', () => {
   })
   it('按应用类型隐藏：只有 8 没有「新风除湿机」；1、9、12、缺失都有；「房间温控面板」菜单一直在', () => {
     for (const c of [1, 4, 9, 12, 0, undefined]) expect(projectNavFor(capabilitiesOf(c)).map((n) => n.to), String(c)).toEqual(NAV_PROJECT.map((n) => n.to))
-    expect(projectNavFor(capabilitiesOf(8)).map((n) => n.to)).toEqual(['/sensors', '/thermostat', '/connections', '/project-alarms'])
+    expect(projectNavFor(capabilitiesOf(8)).map((n) => n.to)).toEqual(['/sensors', '/thermostat', '/project-alarms', '/connections'])
     expect(projectNavFor(capabilitiesOf('8')).map((n) => n.to)).not.toContain('/fresh-air')
   })
   it('只有项目内「故障报警」标了离线可看', () => {
@@ -101,7 +101,7 @@ describe('侧栏渲染', () => {
     await open(P1, '/home')
     expect(navLabels()).toEqual([
       ['欢迎首页', '/home'], ['集成项目', '/groups'], ['统一控制', '/control'], ['故障报警', '/alarms'], ['操作日志', '/logs'],
-      ['室内空气传感器', '/sensors'], ['房间温控面板', '/thermostat'], ['新风除湿机', '/fresh-air'], ['设备连接状态', '/connections'], ['故障报警', '/project-alarms'],
+      ['室内空气传感器', '/sensors'], ['房间温控面板', '/thermostat'], ['新风除湿机', '/fresh-air'], ['故障报警', '/project-alarms'], ['设备连接状态', '/connections'],
     ])
   })
   it.each([['12', P12], ['缺失', PNONE]])('app_code %s：「新风除湿机」照常显示', async (_n, p) => {
@@ -119,16 +119,16 @@ describe('侧栏渲染', () => {
 })
 
 describe('app_code 8 直接打开 /fresh-air', () => {
-  it('在线：显示「该应用类型没有新风除湿机」，页面不挂载', async () => {
+  it('在线：显示「该项目没有新风除湿机」，页面不挂载', async () => {
     backend()
     await open(P8, '/fresh-air')
-    expect(screen.getByText('该应用类型没有新风除湿机')).toBeTruthy()
+    expect(screen.getByText('该项目没有新风除湿机')).toBeTruthy()
     expect(screen.queryByTestId('page')).toBeNull()
   })
   it('离线：同样显示没有这一页，而不是「项目离线」', async () => {
     backend()
     await open(P8OFF, '/fresh-air')
-    expect(screen.getByText('该应用类型没有新风除湿机')).toBeTruthy()
+    expect(screen.getByText('该项目没有新风除湿机')).toBeTruthy()
     expect(screen.queryByText('项目离线，暂无数据')).toBeNull()
   })
   it('8 的温控页照常挂载（有房间温控面板）', async () => {
@@ -149,7 +149,7 @@ describe('占位页', () => {
     await open(P1, path)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title)
     expect(document.querySelector('.crumbs .cur')!.textContent).toBe(title)
-    expect(screen.getByText(`${title}功能开发中`)).toBeTruthy()
+    expect(document.querySelector('.placeholder')!.textContent).toBe(`${title}功能开发中`)
     const paths = [...new Set(be.calls.map((c) => new URL(c.url, 'http://x').pathname.replace(/^\/api/, '')))]
     expect(paths.filter((p) => !['/auth/login', '/me', '/ctrl/projects', '/integrated-projects', '/distributors', '/apps', '/integrated-projects/stat', '/projects/frequent'].includes(p))).toEqual([])
   })
@@ -157,7 +157,7 @@ describe('占位页', () => {
     backend()
     await open(P1, '/project-alarms')
     expect(document.querySelector('.crumbs')!.textContent).toContain('测试项目0829')
-    expect(document.querySelector('.page-head .sub')!.textContent).toBe('测试项目0829')
+    expect(document.querySelector('.page-head .sub')!.textContent).toBe('测试项目0829 · 当前项目未结束的故障')
   })
 })
 
@@ -165,7 +165,7 @@ describe('项目离线', () => {
   it('项目内「故障报警」离线时照常显示（例外）', async () => {
     backend()
     await open(POFF, '/project-alarms')
-    expect(screen.getByText('故障报警功能开发中')).toBeTruthy()
+    expect(document.querySelector('.placeholder')!.textContent).toBe('故障报警功能开发中')
     expect(screen.queryByText('项目离线，暂无数据')).toBeNull()
   })
   it.each(['/sensors', '/thermostat', '/fresh-air', '/connections'])('%s 离线时仍是离线空态，页面不挂载', async (path) => {
@@ -177,6 +177,6 @@ describe('项目离线', () => {
   it('主菜单的故障报警、操作日志不受当前项目离线影响', async () => {
     backend()
     await open(POFF, '/logs')
-    expect(screen.getByText('操作日志功能开发中')).toBeTruthy()
+    expect(document.querySelector('.placeholder')!.textContent).toBe('操作日志功能开发中')
   })
 })
