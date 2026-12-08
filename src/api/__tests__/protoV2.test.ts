@@ -125,17 +125,51 @@ describe('203：新风 4 个字段（#5–#8）每次都显式 -1', () => {
     expect(be.calls).toHaveLength(0)
   })
 
+  it('发送边界按字节查新风 4 项都写出来了：直接调 requestWrite、漏带新风机开关 / 控制类型（解出来是 0）的 body 不发；明确的 0 能发（第 1 轮评审）', async () => {
+    const be = be203()
+    // 评审给的复现：只想开系统，漏了 #5、#6（露点、湿度是 -1）
+    const leaked = 'CAEY////////////ASUAAIC/PQAAgL9FAACAvw=='
+    expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, leaked)).toMatchObject({ systemSwitch: 1, freshDehumidifierSwitch: 0, controlType: 0, dewPoint: -1, humiditySet: -1 })
+    const miss = { kind: 'write_blocked', message: expect.stringMatching(/没有写进请求体/) }
+    await expect(requestWrite('unified-ctrls-send', [A12], { body: leaked })).rejects.toMatchObject(miss)
+    // 手工拼：逐个漏掉 #5、#6（其余 -1），以及把 #5 写两遍
+    const w = (fields: Array<[number, number]>) => {
+      const b = new BinaryWriter()
+      b.tag(1, WireType.Varint).int32(1).tag(3, WireType.Varint).int32(-1).tag(4, WireType.Bit32).float(-1)
+      for (const [no, v] of fields) no <= 6 ? b.tag(no, WireType.Varint).int32(v) : b.tag(no, WireType.Bit32).float(v)
+      return base64Encode(b.finish())
+    }
+    for (const fs of [[[6, -1], [7, -1], [8, -1]], [[5, -1], [7, -1], [8, -1]], [[5, 1], [7, -1], [8, -1]], [[6, 1], [7, -1], [8, -1]], [[5, -1], [5, 0], [6, -1], [7, -1], [8, -1]], [[5, -1], [6, -1], [8, -1]], [[5, -1], [6, -1], [7, -1]]] as Array<Array<[number, number]>>) {
+      await expect(requestWrite('unified-ctrls-send', [A12], { body: w(fs) }), JSON.stringify(fs)).rejects.toMatchObject(miss)
+      await expect(requestWrite('unified-ctrls-send', [P1], { body: w(fs) }), JSON.stringify(fs)).rejects.toMatchObject({ kind: 'write_blocked' })
+    }
+    expect(be.calls).toHaveLength(0)
+    // 四个都写了：-1 能发；明确写出的 0（关新风机、湿度控制）能发
+    await requestWrite('unified-ctrls-send', [A12], { body: w([[5, -1], [6, -1], [7, -1], [8, -1]]) })
+    await requestWrite('unified-ctrls-send', [A12], { body: w([[5, 0], [6, 0], [7, -1], [8, -1]]) })
+    await requestWrite('unified-ctrls-send', [A12], { body: encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, freshDehumidifierSwitch: 0, controlType: 0 }) })
+    expect(be.callsTo(BATCH)).toHaveLength(3)
+    expect(be.callsTo(BATCH).map((c) => decodeReply(pb.UnifiedCtrlSetQuerySchema, (c.body as { body: string }).body)).slice(1)).toEqual([expect.objectContaining({ freshDehumidifierSwitch: 0, controlType: 0 }), expect.objectContaining({ freshDehumidifierSwitch: 0, controlType: 0 })])
+  })
+  it('单项目 203 的发送边界按通用表单查：供热 9、加湿 11 不发（没有界面用它，第 1 轮评审建议）', async () => {
+    const be = be203()
+    for (const m of [9, 11]) await expect(requestWrite('ctrl-203', [P1], { body: encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, systemMode: m }) }), String(m)).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/运行模式/) })
+    expect(be.calls).toHaveLength(0)
+    await requestWrite('ctrl-203', [P1], { body: encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, systemMode: 8 }) })
+    expect(be.callsTo(R203)).toHaveLength(1)
+  })
+
   describe('sendUnifiedCtrls：按目标项目的应用类型查（12/8 三套表单）', () => {
     const G = { ...P1, programCode: 1 }
     // 写防护只放行两个测试项目：9 的用例借 240829001 的 id / code，只改应用类型
     const N = { ...P1, programCode: 9 }
     const A = { id: '66cfd7959fb60d63c917fd0c', code: '260911001', programCode: 12 }
     const blocked = (re: RegExp) => ({ kind: 'write_blocked', message: expect.stringMatching(re) })
-    it('12：新风 4 项能发，后端解出来就是给的值；房间开关和温度是 -1；关新风机、湿度控制的 0 按 proto3 不写进字节（后端解成 0）', async () => {
+    it('12：新风 4 项能发，后端解出来就是给的值；房间开关和温度是 -1；关新风机、湿度控制的 0 显式写进字节（tag + 0）', async () => {
       const be = be203()
       await sendUnifiedCtrls([A], buildUnifiedCtrlSet({ freshDehumidifierSwitch: 0, controlType: 0, humiditySet: 45, systemMode: 11 }))
       const body = (be.callsTo(BATCH)[0].body as { body: string }).body
-      expect(freshOnWire(body)).toEqual([[7, WireType.Bit32, -1], [8, WireType.Bit32, 45]])
+      expect(freshOnWire(body)).toEqual([[7, WireType.Bit32, -1], [8, WireType.Bit32, 45], [5, WireType.Varint, 0], [6, WireType.Varint, 0]])
       expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body)).toEqual({ systemSwitch: -1, systemMode: 11, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 0, controlType: 0, dewPoint: -1, humiditySet: 45 })
       await sendUnifiedCtrls([A], buildUnifiedCtrlSet({ controlType: 1, dewPoint: 13.5 }))
       expect(freshOnWire((be.callsTo(BATCH)[1].body as { body: string }).body)).toEqual([[5, WireType.Varint, -1], [6, WireType.Varint, 1], [7, WireType.Bit32, 13.5], [8, WireType.Bit32, -1]])

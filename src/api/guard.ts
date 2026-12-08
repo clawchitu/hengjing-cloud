@@ -9,7 +9,7 @@
 //   名单为空则拒绝所有写操作；code 缺失、为空串、不是字符串一律拒绝。请求里用的是后端实体 id。
 // 判断不出环境时 config.ts 按生产处理，所以「不确定」等于「拦截」。
 import { fromBinary, type DescMessage } from '@bufbuild/protobuf'
-import { base64Decode, base64Encode } from '@bufbuild/protobuf/wire'
+import { base64Decode, base64Encode, BinaryReader } from '@bufbuild/protobuf/wire'
 import { getConfig, type RuntimeConfig } from './config'
 import { ApiError } from './errors'
 import { checkUnifiedValues, isSendableMode, UNCHANGED, unifiedFormOf, type UnifiedForm, type UnifiedValues } from './values'
@@ -192,9 +192,25 @@ export const BODY_206 = Object.freeze({ off: 'CAA=', on: 'CAE=' } as const)
  * - 批量统一控制（unified-ctrls-send）：只有目标项目全是独立空气系统（app_code 12）时可以改这 4 项，其他应用类型（和没给应用类型的）
  *   同样只认 -1。应用类型从传给 requestWrite 的项目对象上读（unifiedFormOfTargets）。放开的那一种再按 values.ts 的 checkUnifiedValues
  *   查：取值范围、「设了露点 / 湿度必须带对应的控制类型」、不能带房间开关 / 温度、模式必须是这套表单的。
- *   0 只能来自用户明确的选择：漏带的字段解出 0，在 ctrl.ts encodeWrite 的 assertNoImplicitZero 里拦下
+ *   0 只能来自用户明确的选择，两道防线：build* 没登记的 0 在 ctrl.ts encodeWrite 的 assertNoImplicitZero 里拦下；
+ *   发送边界按字节查这 4 个字段都写出来了（明确的 0 是显式写出的，见 ctrl.ts EXPLICIT_ZERO_FIELDS），漏带的不发——直接调 requestWrite 也绕不过
  */
 export const FRESH_203 = Object.freeze(['freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const)
+
+/** FRESH_203 四个字段的 proto 字段号（顺序同 FRESH_203） */
+const FRESH_203_NO = [5, 6, 7, 8] as const
+
+/** 顶层各字段号在字节里出现的次数（不解码内容，只数 tag） */
+function wireFieldCounts(bytes: Uint8Array): Map<number, number> {
+  const out = new Map<number, number>()
+  const r = new BinaryReader(bytes)
+  while (r.pos < r.len) {
+    const [no, wt] = r.tag()
+    out.set(no, (out.get(no) ?? 0) + 1)
+    r.skip(wt, no)
+  }
+  return out
+}
 
 /**
  * 批量统一控制的目标项目用哪套表单（发送边界用）：从传给 requestWrite 的项目对象上读 programCode（就是 app_code）。
@@ -227,8 +243,9 @@ export function assertWriteBodyEnums(op: WriteOp, body: unknown, form: UnifiedFo
     throw new ApiError('write_blocked', `全部房间开关的请求体只能是 ${BODY_206.off}（关）或 ${BODY_206.on}（开），未下发`)
   }
   let decoded: Record<string, unknown>
+  let bytes: Uint8Array
   try {
-    const bytes = base64Decode(body)
+    bytes = base64Decode(body)
     // 只认规范 base64（encodeMessage 的输出）：带空白、base64url、中间带填充的拼接串等，本地和后端可能解出不同的字节，一律拒发
     if (base64Encode(bytes) !== body) throw new Error('不是规范 base64')
     decoded = fromBinary(schema, bytes) as unknown as Record<string, unknown>
@@ -238,14 +255,18 @@ export function assertWriteBodyEnums(op: WriteOp, body: unknown, form: UnifiedFo
   assertEnumsDefined(schema, decoded)
   if (op === 'ctrl-203' || op === 'unified-ctrls-send') {
     if (!isSendableMode(decoded.systemMode)) throw new ApiError('write_blocked', `运行模式 ${String(decoded.systemMode)} 不是可选的模式，未下发`)
+    // 新风 4 项（#5–#8）必须每个都写在字节里、各出现一次：漏带的字段解出来是 0，和明确的「关新风机 / 湿度控制」分不出来，
+    // 所以按字节查在不在（明确的 0 由 ctrl.ts 的 EXPLICIT_ZERO_FIELDS 显式写出；-1 和其他值本来就会写出）
+    const seen = wireFieldCounts(bytes)
+    const absent = FRESH_203.find((_k, i) => seen.get(FRESH_203_NO[i]) !== 1)
+    if (absent) throw new ApiError('write_blocked', `统一控制字段 ${absent} 没有写进请求体（或重复），不控制新风必须显式传 -1，未下发`)
     // 新风 4 项只对「目标项目全是独立空气系统（app_code 12）的批量统一控制」放开；其余（单项目 203、其他应用类型、没给应用类型）必须全是 -1
     if (op === 'ctrl-203' || form !== 'air') {
       const bad = FRESH_203.find((k) => decoded[k] !== UNCHANGED)
       if (bad) throw new ApiError('write_blocked', `统一控制字段 ${bad} 为 ${String(decoded[bad])}，不控制新风必须显式传 -1，未下发`)
     }
-    if (op === 'unified-ctrls-send') {
-      const bad = checkUnifiedValues(decoded as unknown as UnifiedValues, form)
-      if (bad) throw new ApiError('write_blocked', `${bad}，未下发`)
-    }
+    // 取值规则：批量按目标项目的表单查；单项目 203 没有界面用，按通用表单查（模式只能是通用表单的）
+    const bad = checkUnifiedValues(decoded as unknown as UnifiedValues, op === 'ctrl-203' ? 'general' : form)
+    if (bad) throw new ApiError('write_blocked', `${bad}，未下发`)
   }
 }

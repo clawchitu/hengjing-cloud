@@ -107,9 +107,9 @@ describe('206 ProjectRoomSwitchSetQuery 线上字节', () => {
     expect(decodeReply(Q206, off)).toEqual({ switch: 0 })
     expect(decodeReply(Q206, on)).toEqual({ switch: 1 })
   })
-  it('显式写 0 的白名单只有 206 switch（#1）；不是 build* 组装的 { switch: 0 } 仍按「不明确的 0」拒发', () => {
+  it('显式写 0 的白名单：206 switch（#1）、203 的新风机开关和控制类型（#5、#6）；不是 build* 组装的 { switch: 0 } 仍按「不明确的 0」拒发', () => {
     expect(Object.isFrozen(EXPLICIT_ZERO_FIELDS)).toBe(true)
-    expect(EXPLICIT_ZERO_FIELDS).toEqual({ [pb.ProjectRoomSwitchSetQuerySchema.typeName]: [1] })
+    expect(EXPLICIT_ZERO_FIELDS).toEqual({ [pb.ProjectRoomSwitchSetQuerySchema.typeName]: [1], [pb.UnifiedCtrlSetQuerySchema.typeName]: [5, 6] })
     expect(() => encodeWrite('ctrl-206', Q206, { switch: 0 })).toThrow(expect.objectContaining({ kind: 'write_blocked' }))
   })
   it('写消息编码为空一律拒发（旧的「206 关 = 空 body」路径不再存在）', () => {
