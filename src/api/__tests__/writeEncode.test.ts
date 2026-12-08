@@ -8,7 +8,7 @@ import { CTRL, ENUM_UNCHANGED, EXPLICIT_ZERO_FIELDS, MODE_UNCHANGED, WRITE_CTRL,
 import { FeatureSet_FieldPresence } from '@bufbuild/protobuf/wkt'
 import * as pb from '../gen/ctrl200_pb.js'
 import { OPERATING_MODES } from '../values'
-import { buildRoomSet, buildRoomSwitch, newDraft, editDraft, resolveTempRange } from '@/features/thermostat/edit'
+import { buildRoomSet, buildRoomSwitch, newDraft, editDraft } from '@/features/thermostat/edit'
 import { toRoomView } from '@/features/thermostat/model'
 import { validateUnified } from '@/features/unified/rules'
 import { KEEP_FRESH, sd } from './setDataFixtures'
@@ -151,22 +151,21 @@ describe('页面层（S9 房间卡片）组装后的 201 线上字节', () => {
   })) as { data: Parameters<typeof toRoomView>[0][] }
   const room = toRoomView(reply.data[0], { switchReported: true })
   const ctx = { online: true, fresh: true }
-  const R = resolveTempRange(null)
   const built = (b: ReturnType<typeof buildRoomSet>) => { if (!b.ok) throw new Error(b.reason); return b.query }
 
   it('buildRoomSet 只改温度：temperature 为新值，其余 -1，末端空', () => {
-    const m = onWire(Q201, built(buildRoomSet(room, editDraft(room, newDraft(room), { temp: 24 }), ctx, R)))
+    const m = onWire(Q201, built(buildRoomSet(room, editDraft(room, newDraft(room), { temp: 24 }), ctx)))
     expect201(m, { temperature: 24 })
     expect(m.endModes).toEqual([])
   })
   it('buildRoomSet 只开节能：eco = 1，其余 -1，末端空', () => {
-    const m = onWire(Q201, built(buildRoomSet(room, editDraft(room, newDraft(room), { eco: 1 }), ctx, R)))
+    const m = onWire(Q201, built(buildRoomSet(room, editDraft(room, newDraft(room), { eco: 1 }), ctx)))
     expect201(m, { eco: 1 })
     expect(m.endModes).toEqual([])
   })
   it('buildRoomSet 改温度 + 末端：末端按读数完整回传，只换 is_selected', () => {
     const d = editDraft(room, newDraft(room), { temp: 26, ends: [true, true, true] })
-    const m = onWire(Q201, built(buildRoomSet(room, d, ctx, R)))
+    const m = onWire(Q201, built(buildRoomSet(room, d, ctx)))
     expect201(m, { temperature: 26 })
     expect(plainEnds(m)).toEqual(ENDS.map((e) => ({ ...e, isSelected: true })))
   })

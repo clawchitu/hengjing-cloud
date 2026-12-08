@@ -7,11 +7,13 @@
 //   由控制屏自己控制，前端不能改（后端 11/25 答复第 3 条）；
 // - 房间开关（switch）：后端 11/25 答复第 1 条，控制屏没上报房间状态，200 读到的是默认值 0。features.roomSwitchReported
 //   为 false（默认）时 switchKnown = false：界面显示「未知」，不拿它禁用温度 / 节能，核对开关记无法核对；
+// - set_temp 的 min / max 是这个房间的可设范围（roomTempRange）；allow_auto、风速的 min / max 不用；
 // - set_humi 按改动文档不再显示，这里也不映射；楼层文档无，去掉。
 import type { CtrlQuery, CtrlReply } from '@/api/ctrl'
 import { roomSwitchReported } from '@/api/config'
 import { setDataValue } from '@/api/setData'
 import { reading, setting } from '@/api/values'
+import { DEFAULT_TEMP_RANGE, type TempRange } from '@/features/unified/constants'
 
 type RawRoom = CtrlReply<200>['data'][number]
 type RawEndMode = RawRoom['endModes'][number]
@@ -24,6 +26,15 @@ export const WIND_AUTO = 100
 export const END_MODE_TYPES: Record<number, string> = { 0: '风盘', 1: '顶辐射', 2: '地暖', 3: '地冷', 4: '全空气' }
 /** 工作模式（文档 4.1） */
 export const ROOM_MODES: Record<number, string> = { 0: '制冷', 1: '制热', 2: '通风' }
+
+/**
+ * 一个房间的设定温度可设范围。min / max 已收到 0.5 的整数倍，都可以直接下发。
+ * 控制屏给的范围里一个 0.5 的整数倍都没有时（如 20.1–20.4）min > max：没有可设的温度
+ */
+export interface RoomTempRange extends TempRange {
+  /** true = 控制屏给的范围；false = 没给或无效，回退默认 16–30 */
+  reported: boolean
+}
 
 export interface EndMode {
   name: string
@@ -46,6 +57,8 @@ export interface RoomView {
   dew: number | null
   /** 设定温度；无数据为 null（不可调） */
   setTemp: number | null
+  /** 这个房间的设定温度可设范围（来自同一份 200 读数） */
+  tempRange: RoomTempRange
   /** 风速：0–99 档位、100 自动；其他为 null（显示 --） */
   windSpeed: number | null
   /** 节能模式：1 节能，0 标准；无数据为 null（不可调） */
@@ -82,6 +95,19 @@ function setTempOf(v: unknown): number | null {
   return setting(finite(v) ? v : null)
 }
 
+/**
+ * 200 的 set_temp（SetData）→ 可设范围。min、max 任一缺失、为 0 或负数、非有限数、无效读数（65536 等），或 min ≥ max → 整体回退 16–30。
+ * 步长 0.5；min / max 不是 0.5 的整数倍时向范围内收（18.3–27.8 → 18.5–27.5），不越界
+ */
+export function roomTempRange(d: unknown): RoomTempRange {
+  const { min, max } = (d && typeof d === 'object' ? d : {}) as { min?: unknown; max?: unknown }
+  const lo = setTempOf(min)
+  const hi = setTempOf(max)
+  if (lo === null || hi === null || lo <= 0 || lo >= hi) return { ...DEFAULT_TEMP_RANGE, reported: false }
+  const { step } = DEFAULT_TEMP_RANGE
+  return { min: Math.ceil(lo / step) * step, max: Math.floor(hi / step) * step, step, reported: true }
+}
+
 const ecoOf =(v: unknown): 0 | 1 | null => (v === 1 ? 1 : v === 0 ? 0 : null)
 
 function toEndMode(m: RawEndMode): EndMode {
@@ -103,6 +129,7 @@ export function toRoomView(r: RawRoom, opts: RoomViewOpts = {}): RoomView {
     humidity: reading(r.humidity),
     dew: reading(r.dewPoint),
     setTemp: setTempOf(setDataValue(r.setTemp)),
+    tempRange: roomTempRange(r.setTemp),
     windSpeed: windOf(setDataValue(r.windSpeed)),
     eco: ecoOf(r.eco),
     on: r.switch === 1,
@@ -204,13 +231,12 @@ export function summarize(rooms: readonly RoomView[]): RoomSummary {
 }
 
 /**
- * 页面用的房间读数 → 200 Reply 的形状（只填比对用到的字段）。演示数据核对用；读不到的设定温度不给 SetData、eco 填 NaN（比对时按无效读数，无法核对）。
- * 演示数据的 min / max 给现行默认范围 16–30（现在没有地方读它们）
+ * 页面用的房间读数 → 200 Reply 的形状（只填比对用到的字段）。演示数据核对用；读不到的设定温度不给 SetData、eco 填 NaN（比对时按无效读数，无法核对）
  */
 export function roomsAsReply(list: readonly RoomView[]): Pick<CtrlReply<200>, 'data'> {
   return {
     data: list.map((r) => ({
-      id: r.equipmentId, setTemp: r.setTemp === null ? undefined : { value: r.setTemp, min: 16, max: 30, allowAuto: false }, eco: r.eco ?? Number.NaN, switch: r.on ? 1 : 0, isConnected: r.connected,
+      id: r.equipmentId, setTemp: r.setTemp === null ? undefined : { value: r.setTemp, min: r.tempRange.min, max: r.tempRange.max, allowAuto: false }, eco: r.eco ?? Number.NaN, switch: r.on ? 1 : 0, isConnected: r.connected,
       endModes: r.wireEndModes.map((m) => ({ ...m })),
     })) as unknown as CtrlReply<200>['data'],
   }
