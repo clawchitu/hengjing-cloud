@@ -506,7 +506,28 @@ function drop(e: Entry, how: LockEnd = 'other') {
   if (e.heldTimer) clearTimeout(e.heldTimer)
   if (e.retryTimer) clearTimeout(e.retryTimer)
   removeStored(e)
+  adoptOverlapping(e)
   emit()
+}
+
+/**
+ * 一把锁放开后：localStorage 里还有别的、仍有效的记录压在同样的键上（两类记录——带核对数据的和只作互斥的——可以同时存在，
+ * 内存里一个键只能挂一把锁，先来的挂着、后来的没挂上），就把它接着挂上（按别的标签页同步来的处理），不能因为先挂的那把结束了就放开。
+ * 不删任何记录；刚放开的这把自己的记录（同一个操作编号）不算
+ */
+function adoptOverlapping(freed: Entry) {
+  const s = storage()
+  if (!s) return
+  const names: string[] = []
+  try { for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k?.startsWith(STORAGE_PREFIX) || k?.startsWith(MUTEX_PREFIX)) names.push(k) } } catch { return }
+  for (const k of names) {
+    const prefix = k.startsWith(MUTEX_PREFIX) ? MUTEX_PREFIX : STORAGE_PREFIX
+    let rec: StoredLock | StoredMutex | null
+    try { rec = prefix === MUTEX_PREFIX ? parseMutex(s.getItem(k)) : parseStored(s.getItem(k)) } catch { continue }
+    if (!rec || prefix + rec.keys[0] !== k || rec.op === freed.op) continue
+    if (!rec.keys.some((x) => freed.keys.includes(x))) continue
+    adopt(rec, 'synced')
+  }
 }
 
 /** 回读失败时的逐字段结果：核对数据里每个改了的字段都是结果未知（没有核对数据时为空） */
@@ -575,6 +596,8 @@ function onStorage(ev: StorageEvent) {
   if (!rec || prefix + rec.keys[0] !== ev.key) return
   if (cur) {
     if (cur.origin === 'local' || cur.op === rec.op) return
+    // 另一类记录（核对锁 ↔ 互斥锁）压在同一个键上：两条记录各管各的，已挂着的那把不动；它结束时 adoptOverlapping 再把这条接上
+    if (isMutex(cur) !== (prefix === MUTEX_PREFIX)) return
     drop(cur)
   }
   adopt(rec, 'synced')

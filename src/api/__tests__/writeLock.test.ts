@@ -1395,6 +1395,81 @@ describe('只作互斥的锁落盘（markSent 的 holdMs，统一控制批量下
     window.dispatchEvent(new StorageEvent('storage', { key: MUTEX_PREFIX + KEY, newValue: null }))
     expect(lockOf(PA)).toBeNull()
   })
+  describe('同一个键上两类记录交错（核对锁和互斥锁各有一条记录，第 2 轮评审）', () => {
+    const ev = (prefix: string, v: object | null) => {
+      // 真实浏览器里 storage 事件到的时候 localStorage 已经是新值
+      if (v) localStorage.setItem(prefix + KEY, JSON.stringify(v)); else localStorage.removeItem(prefix + KEY)
+      window.dispatchEvent(new StorageEvent('storage', { key: prefix + KEY, newValue: v ? JSON.stringify(v) : null }))
+    }
+    it('先核对锁、后互斥锁：互斥锁结束时核对锁还在；核对锁也结束才放开', () => {
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('先核对锁、后互斥锁，核对锁先结束：互斥锁接着锁，到它结束才放开', () => {
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'sent', verifiable: false })
+      expect(acquire(PB).ok).toBe(false)
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('先互斥锁、后核对锁：互斥锁结束后核对锁接着锁（不提前放开）', () => {
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      expect(lockOf(PA)).toMatchObject({ phase: 'sent' })
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('先互斥锁、后核对锁，核对锁的记录先删：互斥锁不受影响', () => {
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex' }))
+      ev(STORAGE_PREFIX, rec({ op: 'verify' }))
+      ev(STORAGE_PREFIX, null)
+      expect(lockOf(PA)).toMatchObject({ phase: 'sent' })
+      ev(MUTEX_PREFIX, null)
+      expect(lockOf(PA)).toBeNull()
+    })
+    it('互斥锁到截止时间自己放开时，同键还有效的核对锁记录接着锁', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      ev(MUTEX_PREFIX, mrec({ op: 'mutex', until: Date.now() + 5000 }))
+      ev(STORAGE_PREFIX, rec({ op: 'verify', sentAt: Date.now() - 1000 }))
+      vi.advanceTimersByTime(5001)
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'unknown' })
+    })
+    it('刷新时两类记录都在：先挂上一把，它结束后另一把接着锁', async () => {
+      localStorage.setItem(STORAGE_PREFIX + KEY, JSON.stringify(rec({ op: 'verify' })))
+      localStorage.setItem(MUTEX_PREFIX + KEY, JSON.stringify(mrec({ op: 'mutex' })))
+      vi.resetModules()
+      const R = await import('../writeLock')
+      const first = R.lockOf(PA)!
+      expect(first.origin).toBe('restored')
+      const firstIsMutex = first.phase === 'sent'
+      // 别的标签页删掉先挂上的那一类记录
+      const prefix = firstIsMutex ? MUTEX_PREFIX : STORAGE_PREFIX
+      localStorage.removeItem(prefix + KEY)
+      window.dispatchEvent(new StorageEvent('storage', { key: prefix + KEY, newValue: null }))
+      expect(R.lockOf(PA)).toMatchObject({ origin: 'synced', phase: firstIsMutex ? 'unknown' : 'sent' })
+    })
+    it('本标签页自己的核对锁核对一致放开时，同键别的标签页的互斥锁记录接着锁', async () => {
+      const t = take(); claim(t)
+      markSent(t, Promise.resolve(), REC)
+      settle(t, 'ok')
+      localStorage.setItem(MUTEX_PREFIX + KEY, JSON.stringify(mrec({ op: 'other-tab' })))
+      window.dispatchEvent(new StorageEvent('storage', { key: MUTEX_PREFIX + KEY, newValue: JSON.stringify(mrec({ op: 'other-tab' })) }))
+      expect(lockOf(PA)).toMatchObject({ origin: 'local' })
+      requireVerify(t, async () => true)
+      await flush()
+      expect(lockOf(PA)).toMatchObject({ origin: 'synced', phase: 'sent' })
+    })
+  })
+
   it('别的账号留下的互斥锁：只显示泛化的归属，不带项目', async () => {
     putM(mrec({ userId: 'u2' }))
     vi.resetModules()

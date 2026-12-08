@@ -96,12 +96,9 @@ export default function Control() {
   const [keep, setKeep] = useState(true)
   const operator = recordOperator(mock, user.username)
   /**
-   * 本页面这次下发：by 是哪个账号发的（换了账号就不显示它，控制器里留着的是上一个账号的批次）；
-   * prev 是发出前现查的「当前账号最近一批」的批次号（null = 当时没有记录；undefined = 当时没查到，不知道）；
-   * targets 是这次下发的项目 id
+   * 本页面这次下发是哪个账号发的：换了账号就不显示它（控制器里留着的是上一个账号的批次）
    */
-  const [sent, setSent] = useState<{ by: string; prev: string | null | undefined; targets: readonly string[] } | null>(null)
-  const sentBy = sent?.by ?? null
+  const [sentBy, setSentBy] = useState<string | null>(null)
   useEffect(clearOldLastResults, [])
 
   const recordQuery = mock ? (f: Parameters<typeof api.mockUnifiedRecords>[0]) => api.mockUnifiedRecords(f) : undefined
@@ -117,8 +114,6 @@ export default function Control() {
     // 真实模式只认存储里令牌的 sub（就是实际要用的令牌的账号）；解析不出 sub 一律不发（登录状态异常）
     getAccount: () => (mock ? user.username || null : jwtSub(readTokens()?.accessToken) || null),
   })
-  /** 点了确认、发出前现查最近一批的这一小段：也按「正在下发」显示 */
-  const [starting, setStarting] = useState(false)
   const busy = run.phase !== 'idle'
   const noReplyWait = run.phase === 'waiting' && run.batchId === null
   // 写锁：订阅锁的变化；不在下发中时，已选项目里有被占的（同一块屏上一条下发还没结束）就提示并置灰下发按钮
@@ -131,19 +126,15 @@ export default function Control() {
     // 发送没有应答、等到 35 秒的这段时间：每 2.5 秒刷新一次（这次要是被后端收下了，记录会出现在这里）
     refetchInterval: noReplyWait ? RECORD_EVERY_MS : false,
   })
-  // 表里显示哪一批（不能把上一批的记录显示成这一次的）：
-  // - 本页面这次下发已被受理（有批次号）：只显示这一批查到的记录，还没查到就空着，不回退到上一批
-  // - 这次下发没有应答：只有「最近一批」换成了发出前（确认后现查）没有的新批次、而且它的项目都在这次下发的项目里才显示，否则空着
-  //   （同账号在别处发的另一批：项目对不上就不显示；发出前现查过，更早的批次不会被当成新的）
-  // - 其他（没发过、没发出、被拒、换了账号）：显示当前账号最近的一批
-  const own = sent !== null && sent.by === operator
-  const accepted = own && run.batchId !== null
-  const noReply = own && run.batchId === null && run.notice === TEXT.noReply
-  const appeared = latest.data && sent && sent.prev !== undefined && latest.data.batchId !== sent.prev
-    && latest.data.rows.length > 0 && latest.data.rows.every((r) => sent.targets.includes(r.projectId)) ? latest.data.rows : null
-  const rows: RecordRow[] | null = accepted ? run.rows ?? [] : noReply ? appeared ?? [] : latest.data?.rows ?? null
+  // 表里显示哪一批（不能把别的批次说成是这一次的）：
+  // - 本页面这次下发已被受理（有批次号）：只显示这一批查到的记录（按批次号查，认得准），还没查到就空着，不回退到上一批
+  // - 其他（没发过、没发出、被拒、换了账号、发送没有应答）：显示当前账号最近的一批。
+  //   发送没有应答时没有批次号，认不出哪一批是这一次的（接口没有可以对上的标识），所以不猜：表里照旧是「当前账号最近一批」，
+  //   上面的提示（TEXT.noReply）写明这一点，由用户按操作时间看
+  const accepted = sentBy !== null && sentBy === operator && run.batchId !== null
+  const rows: RecordRow[] | null = accepted ? run.rows ?? [] : latest.data?.rows ?? null
   /** 这次下发自己的结果还没有记录可显示（空表的说法不同） */
-  const ownEmpty = (accepted || noReply) && rows !== null && rows.length === 0
+  const ownEmpty = accepted && rows !== null && rows.length === 0
   // 界面不显示项目 id（S13 走查）：同名项目用序号区分
   // 序号和项目列表用同一份（按整个集成项目算），确认框、结果表里的「X (2)」就是列表里勾的那个
   // 记录里的名称和项目当前的原始名称一致才用序号名；改过名（或不在当前列表里）就照记录显示
@@ -172,7 +163,7 @@ export default function Control() {
   const tempDisabled = tempOff || busy
   const setT = (v: number) => setTemp(clampTemp(v, range))
 
-  const sending = starting || run.phase === 'sending' || run.phase === 'waiting'
+  const sending = run.phase === 'sending' || run.phase === 'waiting'
   const draft: UnifiedDraft = {
     systemSwitch: power === '开启' ? 1 : power === '关闭' ? 0 : undefined,
     systemMode: mode === MODE_UNCHANGED ? undefined : mode,
@@ -196,18 +187,14 @@ export default function Control() {
       okText: TEXT.confirmOk, danger: true,
     })
     if (!ok) { batch.cancel(); return }
-    // 发出前现查一次最近一批：没有应答时靠它分辨「新出现的批次」和「之前就有的」（缓存里的可能是很久以前查的）。查不到记「不知道」
-    setStarting(true)
-    const pre = operator ? await latest.refetch().catch(() => null) : null
-    setSent({ by: operator, prev: pre && pre.isSuccess && !pre.isRefetchError ? pre.data?.batchId ?? null : undefined, targets: s.targets.map((t) => t.id) })
-    const started = batch.start()
-    setStarting(false)
-    const r = await started
+    setSentBy(operator)
+    const r = await batch.start()
+    // 不管结果如何都重查一次「当前账号最近一批」（没发出、被拒、没有应答时表里显示的就是它）
+    void latest.refetch()
     if (r.kind === 'not-sent') return toast(`${TEXT.notSent}：${r.reason}`, true)
     if (r.kind === 'rejected') return toast(`${TEXT.failure}：${r.reason}`, true)
-    // 没有应答：不知道后端收没收到，如实提示并刷新记录
-    if (r.kind === 'no-reply') { void latest.refetch(); return toast(TEXT.noReply, true) }
-    void latest.refetch()
+    // 没有应答：不知道后端收没收到，如实提示
+    if (r.kind === 'no-reply') return toast(TEXT.noReply, true)
     // 提示只数记录里的状态，不加自己的判断
     const n = (k: RecordResult) => r.rows.filter((x) => x.result === k).length
     if (r.rows.length > 0 && n('success') === r.rows.length) return toast(`${RESULT_LABEL.success}（${r.rows.length} 个项目）`)
@@ -327,7 +314,7 @@ export default function Control() {
         ) : !rows && latest.isLoading ? (
           <div className="faint" style={{ padding: '18px 22px 22px', fontSize: 13, textAlign: 'center' }}>加载中…</div>
         ) : !rows || rows.length === 0 ? (
-          <div className="faint" style={{ padding: '18px 22px 22px', fontSize: 13, textAlign: 'center' }}>{ownEmpty ? (accepted && run.phase === 'waiting' ? '加载中…' : '暂无这次下发的执行记录') : '暂无执行记录'}</div>
+          <div className="faint" style={{ padding: '18px 22px 22px', fontSize: 13, textAlign: 'center' }}>{ownEmpty ? (run.phase === 'waiting' ? '加载中…' : '暂无这次下发的执行记录') : '暂无执行记录'}</div>
         ) : (
           <Table>
             <TableHeader><TableRow><TableHead>项目</TableHead><TableHead>状态</TableHead><TableHead>操作时间</TableHead></TableRow></TableHeader>
