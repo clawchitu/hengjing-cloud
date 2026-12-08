@@ -25,7 +25,7 @@ async function session(role, user, pw) {
   // every sidebar link resolves to a page with an h1
   const links = await p.$$eval('.sidebar a[href]', (as) => as.map((a) => a.getAttribute('href')))
   for (const l of links) { await p.goto(base + l); await p.waitForTimeout(400); ok(`${role} menu ${l} has h1`, !!(await p.$('h1'))) }
-  for (const dead of ['/alarm-center', '/alarms', '/meters', '/realtime', '/params']) { await p.goto(base + dead); await p.waitForTimeout(300); ok(`${role} removed ${dead} -> home`, p.url().endsWith('/home')) }
+  for (const dead of ['/alarm-center', '/meters', '/realtime', '/params']) { await p.goto(base + dead); await p.waitForTimeout(300); ok(`${role} removed ${dead} -> home`, p.url().endsWith('/home')) }
   for (const r of PAGES) { await p.goto(base + r); await shot(r.slice(1)) }
   const setProject = async (id) => { await p.evaluate((id) => localStorage.setItem('hjc-project', id), id) }
   return { p, ctx, shot, setProject, dir }

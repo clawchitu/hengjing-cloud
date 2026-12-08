@@ -43,7 +43,7 @@ for (const [id, tag] of STATES) {
 
 test('已移除的旧路径回到首页', async ({ page, login }) => {
   await login('dealer')
-  for (const dead of ['alarms', 'meters', 'realtime', 'params']) {
+  for (const dead of ['alarm-center', 'meters', 'realtime', 'params']) {
     await page.goto(`/${dead}`)
     await page.clock.runFor(500)
     await expect(page).toHaveURL(/\/home$/)
@@ -61,4 +61,29 @@ for (const role of ['dealer', 'admin'] as const) {
     await expect(page.locator('.sidebar')).not.toContainText('系统设置')
     await expect(page.locator('.sidebar a[href="/settings"]')).toHaveCount(0)
   })
+}
+
+// 12/8 返工 P2：三个新菜单入口在真实路由表里可用鼠标点、也可用键盘（聚焦后回车）进入，到达各自的占位页
+const NEW_ENTRIES: [string, string, string][] = [
+  ['.nav-main ', '故障报警', '/alarms'],
+  ['.nav-main ', '操作日志', '/logs'],
+  ['.sb-scroll > ', '故障报警', '/project-alarms'],
+]
+for (const how of ['点击', '键盘'] as const) {
+  for (const [scope, label, path] of NEW_ENTRIES) {
+    test(`新菜单入口 ${path}（${how}）`, async ({ page, login }) => {
+      await login('dealer')
+      await page.goto('/home')
+      const link = page.locator(`.sidebar ${scope}a.nav-item[href="${path}"]`)
+      await expect(link).toHaveText(label)
+      if (how === '点击') await link.click()
+      else { await link.focus(); await expect(link).toBeFocused(); await page.keyboard.press('Enter') }
+      await page.clock.runFor(500)
+      await expect(page).toHaveURL(new RegExp(`${path}$`))
+      await expect(page.locator('.main h1')).toHaveText(label)
+      await expect(page.locator('.crumbs .cur')).toHaveText(label)
+      await expect(link).toHaveClass(/active/)
+      await expect(page.locator('.main .placeholder')).toContainText('功能开发中')
+    })
+  }
 }

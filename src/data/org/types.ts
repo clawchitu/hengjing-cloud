@@ -54,7 +54,7 @@ export interface Project {
   online: boolean
   version: string
   devices: number
-  /** 应用编码 app_code（演示版叫「程序编码」）。1 通用版，12 独立空气系统（新风单机），8 暂不用；缺失为 0 */
+  /** 应用编码 app_code（演示版叫「程序编码」）。1 通用版，12 独立空气系统（新风单机），8 空气系统单机版（按 1 处理、没有新风除湿机菜单）；缺失为 0 */
   programCode: number
   appName?: string
   /** 行政区划码 customer_region，如 "320000/320500/320506" */

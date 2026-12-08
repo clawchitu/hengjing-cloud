@@ -23,6 +23,9 @@ import Sensors from './pages/Sensors'
 import Thermostat from './pages/Thermostat'
 import FreshAir from './pages/FreshAir'
 import Connections from './pages/Connections'
+import Alarms from './pages/Alarms'
+import Logs from './pages/Logs'
+import ProjectAlarms from './pages/ProjectAlarms'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -35,10 +38,13 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/home" element={<Home />} />
             <Route path="/groups" element={<Groups />} />
             <Route path="/control" element={<Control />} />
+            <Route path="/alarms" element={<Alarms />} />
+            <Route path="/logs" element={<Logs />} />
             <Route path="/sensors" element={<Sensors />} />
             <Route path="/thermostat" element={<Thermostat />} />
             <Route path="/fresh-air" element={<FreshAir />} />
             <Route path="/connections" element={<Connections />} />
+            <Route path="/project-alarms" element={<ProjectAlarms />} />
           </Route>
           <Route path="*" element={<Navigate to="/home" replace />} />
         </Routes>

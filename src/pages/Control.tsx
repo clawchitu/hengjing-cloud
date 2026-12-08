@@ -1,7 +1,7 @@
 // 统一控制（S12b）：对同一集成项目里选中的在线项目批量下发 ctrl 203。
 // 逐个项目走 S12a 的状态机（src/features/unified）：二次确认 → 下发前读 → 203 → 下发后读 → 已生效 / 未变化 / 结果未知 / 无法核对 / 失败；不重试。
 // 确认弹窗在本组件里用 useConfirm() 取（分工第 7 条）；写入口拿到的是整个 Project（见 batch.ts）。
-// 改动文档：app_code 为 8、12 时房间温度设定不可用（房间开关仍可用）；最近一次执行结果只显示 项目、项目 ID、状态、操作时间。
+// 改动文档：app_code 为 12 时房间温度设定不可用（房间开关仍可用；8 按 1 处理，后端 12/8）；最近一次执行结果只显示 项目、项目 ID、状态、操作时间。
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { faMagnifyingGlass, faCircleInfo, faLayerGroup, faChevronDown, faChevronUp, faPowerOff, faWandMagicSparkles, faSnowflake, faSun, faDropletSlash, faWind, faRobot, faMinus, faDoorOpen, faTemperatureHalf, faPaperPlane, faTriangleExclamation, faSpinner } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
@@ -300,7 +300,7 @@ export default function Control() {
     : locks.some((x) => x.l!.owner === 'other-account') ? OTHER_ACCOUNT_TEXT
     : `${LOCK_BUSY_TEXT}（${locks.map((x) => x.p.name).join('、')}），请等结果确认后再下发`
 
-  // 温度设定：按 app_code（同组相同；已选项目优先，没选时看组内项目）。8、12 和缺失不可用，其他都可用（黑名单，capabilities.ts）
+  // 温度设定：按 app_code（同组相同；已选项目优先，没选时看组内项目）。12 和缺失不可用，其他都可用（8 按 1，后端 12/8）（黑名单，capabilities.ts）
   const range = resolveTempRange(null)
   const appBlock = (pickedP.length ? pickedP : inGroup).map((p) => tempAvailability(unifiedAppCode(p.programCode, mock))).find((a) => !a.enabled)
     ?? (inGroup.length ? undefined : tempAvailability(undefined))
