@@ -1,6 +1,7 @@
 // 纯函数：后端实体 → 视图模型、组织范围的拼装、当前项目与默认经销商的取值规则。不依赖 React，单测直接覆盖。
 import type { DistributorEntity, IntegratedProjectEntity, ProjectEntity } from '../../api/pcfg'
 import { toAppCode } from './capabilities'
+import { lastOfflineSec, minFilterLife } from './projectStatus'
 import { regionText, type RegionNames } from '../region/text'
 import type { Dealer, Group, Project, Scope } from './types'
 
@@ -43,6 +44,8 @@ export function toProject(e: ProjectEntity, names: RegionNames | null = null): P
     distributorName: e.distributor_name,
     controlScreenId: e.control_screen_id,
     dtuId: e.dtu_id,
+    filterLife: minFilterLife(e.filter_life),
+    lastOffline: lastOfflineSec(e.last_offline),
   }
 }
 

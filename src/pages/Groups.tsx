@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useReducer, useState } from 'react'
 import { seqNames } from '@/lib/seqNames'
 import { useNavigate } from 'react-router-dom'
 import { faMagnifyingGlass, faHouse, faSliders, faBuilding, faArrowRight, faSpinner, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useApp } from '../app/store'
 import { DealerSelect } from '../components/DealerSelect'
 import { projectsInGroup, projectsInGroups, whenProjectSet, useApps, useDealerPick, useDealers, useIntegratedProjects, useProjects, type Group } from '../data/org'
+import { filterLifeView, offlineDuration } from '../data/org/projectStatus'
 import { defaultText } from '../api/errors'
 import { PROGRAMS } from '../api'
 
@@ -50,6 +51,9 @@ export default function Groups() {
   // 切换经销商 / 集成项目时区域筛选回到「全部区域」（新集成项目里可能没有原来的区域）；重复点当前组不动筛选
   const pickGroup = (id: string) => { if (id !== gid) { setGid(id); setArea('全部区域') } }
   useEffect(() => setPage(1), [gid, pq, area, st])
+  // 离线时长按渲染时的本机时间算；页面一直开着时每分钟重算一次（不发请求）
+  const [, recalc] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => { const t = setInterval(recalc, 60_000); return () => clearInterval(t) }, [])
   const g = groups.find((x) => x.id === gid)
   // 改动文档「集成项目」两条：移除新建集成项目、新建项目、编辑（这些功能在其他平台实现）；经销商选择合并为可搜索下拉
   const dealerPick = isAdmin ? <DealerSelect dealers={dealersQ} value={dealerId} onChange={(id) => { setDealerId(id); pickGroup('') }} /> : null
@@ -86,6 +90,7 @@ export default function Groups() {
   const list = inG.filter((p) => (!pq || (p.name + p.code).toLowerCase().includes(pq.toLowerCase())) && (areaV === '全部区域' || areaOf(p) === areaV) && (st === '全部' || (st === '在线') === p.online))
   const SIZE = 6
   const shown = list.slice((page - 1) * SIZE, page * SIZE)
+  const now = Date.now()
   const on = inG.filter((p) => p.online).length
 
   return (
@@ -141,18 +146,23 @@ export default function Groups() {
               </div>
             </CardHeader>
             <Table>
-              <TableHeader><TableRow><TableHead>项目名称</TableHead><TableHead>项目ID</TableHead><TableHead>区域</TableHead><TableHead>是否在线</TableHead><TableHead>版本号</TableHead><TableHead>程序</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>项目名称</TableHead><TableHead>项目ID</TableHead><TableHead>区域</TableHead><TableHead>是否在线</TableHead><TableHead>滤网寿命</TableHead><TableHead>版本号</TableHead><TableHead>程序</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
               <TableBody>
-                {shown.map((p) => (
+                {shown.map((p) => {
+                  const life = filterLifeView(p.filterLife), off = offlineDuration(p, now)
+                  return (
                   <TableRow key={p.id} className={p.id === projectId ? 'cur-row' : ''}>
                     <TableCell style={{ fontWeight: 600 }}><span className="bico"><Icon icon={faBuilding} /></span>{p.name}</TableCell>
-                    <TableCell className="num">{p.code}</TableCell><TableCell>{p.area || '—'}</TableCell>
-                    <TableCell><Badge variant={p.online ? 'green' : 'gray'} style={{ color: p.online ? undefined : 'var(--muted)' }}><span className="dot" style={{ width: 5, height: 5 }} />{p.online ? '在线' : '离线'}</Badge></TableCell>
-                    <TableCell className="num">{p.version}</TableCell>
+                    <TableCell className="num">{p.code}</TableCell><TableCell className="whitespace-normal break-keep">{p.area || '—'}</TableCell>
+                    {/* 离线时长放在「离线」下面一行；区域、版本号宽度不够时换行，免得表格撑出卡片 */}
+                    <TableCell><Badge variant={p.online ? 'green' : 'gray'} style={{ color: p.online ? undefined : 'var(--muted)' }}><span className="dot" style={{ width: 5, height: 5 }} />{p.online ? '在线' : '离线'}</Badge>{off && <> <span className="block text-xs text-muted-foreground">{off}</span></>}</TableCell>
+                    <TableCell className={life.expired ? 'num red' : 'num'} style={{ fontVariantLigatures: 'none' }}>{life.text}</TableCell>
+                    <TableCell className="num whitespace-normal">{p.version}</TableCell>
                     <TableCell><Badge variant={p.programCode === 12 ? 'purple' : 'gray'} style={{ color: p.programCode === 12 ? undefined : 'var(--muted)' }}>{p.appName || PROGRAMS[p.programCode] || '未知应用'} <span className="num">({p.programCode})</span></Badge></TableCell>
                     <TableCell className="text-right"><Button variant="link" onClick={() => whenProjectSet(setProjectId(p.id), () => { toast(p.online ? `已进入「${p.name}」` : `「${p.name}」当前离线，暂无实时数据`, !p.online); nav('/sensors') }, (t) => toast(t, true))}>查看数据 <Icon icon={faArrowRight} /></Button></TableCell>
                   </TableRow>
-                ))}
+                  )
+                })}
               </TableBody>
             </Table>
             <Pager total={list.length} page={page} size={SIZE} onPage={setPage} label={<>共 {list.length} 条，显示 {list.length ? (page - 1) * SIZE + 1 : 0}-{Math.min(page * SIZE, list.length)}</>} />

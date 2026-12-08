@@ -60,6 +60,8 @@ export interface Project {
   /** only for offline projects: last time the gateway reported (demo clock) */
   lastOnline?: string
   lastOnlineAgo?: string
+  /** 滤网寿命百分比（同 data/org 的 Project.filterLife）；没有写的项目显示 -- */
+  filterLife?: number
 }
 
 const p = (id: string, name: string, groupId: string, city: string, district: string, kind: string, online: boolean, version: string, devices: number, programCode: number, extra: Partial<Project> = {}): Project =>
@@ -67,11 +69,11 @@ const p = (id: string, name: string, groupId: string, city: string, district: st
 
 export const projects: Project[] = [
   // ---- DLR-001 上海恒境暖通 (the dealer demo login) — matches the design PDF: 4 集成项目 / 28 项目
-  p('PRJ-10241', '朝阳壹号院 A栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 24, 11, { temp: 25.8, humidity: 52, co2: 612 }),
-  p('PRJ-10242', '朝阳壹号院 B栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 22, 11, { temp: 26.1, humidity: 55, co2: 680 }),
+  p('PRJ-10241', '朝阳壹号院 A栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 24, 11, { temp: 25.8, humidity: 52, co2: 612, filterLife: 86 }),
+  p('PRJ-10242', '朝阳壹号院 B栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 22, 11, { temp: 26.1, humidity: 55, co2: 680, filterLife: 0 }),
   p('PRJ-10243', '朝阳壹号院 C栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.1', 25, 11, { temp: 25.5, humidity: 51 }),
-  p('PRJ-10244', '朝阳壹号院 D栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', false, 'v3.5.8', 23, 11, { lastOnline: '2025-06-18 13:42:10', lastOnlineAgo: '2 小时前' }),
-  p('PRJ-10245', '朝阳壹号院 会所', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 25, 11, { temp: 25.2, humidity: 50, co2: 590 }),
+  p('PRJ-10244', '朝阳壹号院 D栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', false, 'v3.5.8', 23, 11, { lastOnline: '2025-06-18 13:42:10', lastOnlineAgo: '2 小时前', filterLife: 12 }),
+  p('PRJ-10245', '朝阳壹号院 会所', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 25, 11, { temp: 25.2, humidity: 50, co2: 590, filterLife: 100 }),
   p('PRJ-10246', '朝阳壹号院 E栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 23, 11, { temp: 25.9, humidity: 53, co2: 655 }),
   p('PRJ-10247', '朝阳壹号院 F栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 24, 11, { temp: 26.0, humidity: 54, co2: 702 }),
   p('PRJ-10248', '朝阳壹号院 G栋', 'GRP-SH-001', '上海', '浦东新区', '三恒住宅', true, 'v3.6.2', 22, 11, { temp: 25.7, humidity: 52, co2: 615 }),
@@ -91,8 +93,8 @@ export const projects: Project[] = [
   p('PRJ-40012', '湖畔公寓 2号楼', 'GRP-SZ-004', '苏州', '工业园区', '酒店公寓', true, 'v3.6.2', 60, 11, { temp: 25.4, humidity: 52, co2: 640 }),
   p('PRJ-40013', '湖畔公寓 3号楼', 'GRP-SZ-004', '苏州', '工业园区', '酒店公寓', true, 'v3.6.2', 58, 11, { temp: 25.6, humidity: 53, co2: 660 }),
   // ---- DLR-002 杭州暖居环境 (admin-only)
-  p('PRJ-50101', '西溪蝶园 3号', 'GRP-HZ-101', '杭州', '西湖区', '独栋别墅', true, 'v3.6.2', 21, 31, { temp: 25.6, humidity: 50, co2: 580 }),
-  p('PRJ-50102', '西溪蝶园 7号', 'GRP-HZ-101', '杭州', '西湖区', '独栋别墅', true, 'v3.6.2', 4, 12, { temp: 26.2, humidity: 55, co2: 690 }),
+  p('PRJ-50101', '西溪蝶园 3号', 'GRP-HZ-101', '杭州', '西湖区', '独栋别墅', true, 'v3.6.2', 21, 31, { temp: 25.6, humidity: 50, co2: 580, filterLife: 64 }),
+  p('PRJ-50102', '西溪蝶园 7号', 'GRP-HZ-101', '杭州', '西湖区', '独栋别墅', true, 'v3.6.2', 4, 12, { temp: 26.2, humidity: 55, co2: 690, filterLife: -3 }),
   p('PRJ-50103', '西溪蝶园 11号', 'GRP-HZ-101', '杭州', '西湖区', '独栋别墅', false, 'v3.5.8', 19, 31, { lastOnline: '2025-06-18 09:05:41', lastOnlineAgo: '6 小时前' }),
   p('PRJ-50104', '西溪蝶园 16号', 'GRP-HZ-101', '杭州', '西湖区', '独栋别墅', true, 'v3.6.1', 22, 31, { temp: 25.1, humidity: 49, co2: 540 }),
   p('PRJ-50201', '钱江新城 A座 18F', 'GRP-HZ-102', '杭州', '上城区', '办公楼宇', true, 'v3.6.2', 36, 21, { temp: 25.0, humidity: 51, co2: 810 }),
@@ -101,7 +103,7 @@ export const projects: Project[] = [
   // ---- DLR-003 南京舒适家 (admin-only)
   p('PRJ-60011', '河西府 1栋', 'GRP-NJ-201', '南京', '建邺区', '三恒住宅', true, 'v3.6.2', 26, 11, { temp: 25.7, humidity: 53, co2: 630 }),
   p('PRJ-60012', '河西府 2栋', 'GRP-NJ-201', '南京', '建邺区', '三恒住宅', true, 'v3.6.2', 26, 11, { temp: 25.9, humidity: 54 }),
-  p('PRJ-60013', '河西府 3栋', 'GRP-NJ-201', '南京', '建邺区', '三恒住宅', false, 'v3.6.1', 25, 11, { lastOnline: '2025-06-16 22:18:05', lastOnlineAgo: '2 天前' }),
+  p('PRJ-60013', '河西府 3栋', 'GRP-NJ-201', '南京', '建邺区', '三恒住宅', false, 'v3.6.1', 25, 11, { lastOnline: '2025-06-16 22:18:05', lastOnlineAgo: '2 天前', filterLife: 35 }),
   p('PRJ-60014', '河西府 会所新风', 'GRP-NJ-201', '南京', '建邺区', '三恒住宅', true, 'v3.6.2', 5, 12, { temp: 26.4, humidity: 57, co2: 700 }),
 ]
 
