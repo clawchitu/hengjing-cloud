@@ -116,8 +116,8 @@ test.describe('项目切换菜单', () => {
     else expect(r.outline).toBe('none')
   }
   const tabToTrigger = async (page: Page) => {
-    // 侧栏里触发器前面的最后一个链接
-    await page.locator('.sidebar .nav-item', { hasText: '统一控制' }).focus()
+    // 侧栏里触发器前面的最后一个链接（主菜单最后一项）
+    await page.locator('.sidebar .nav-main .nav-item').last().focus()
     await page.keyboard.press('Tab')
     await tick(page)
   }
