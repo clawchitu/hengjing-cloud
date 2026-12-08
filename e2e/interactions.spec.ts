@@ -490,6 +490,21 @@ test.describe('统一控制下发', () => {
     }
   }
 
+  test('「展开其余 N 个项目」是按钮：Tab 能到，回车展开、空格收起', async ({ page, login }) => {
+    await open(page, login, '/control')
+    const more = page.getByRole('button', { name: /^展开其余 \d+ 个项目/ })
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    const n = await page.locator('.pick').count()
+    await more.focus()
+    await page.keyboard.press('Enter')
+    const less = page.getByRole('button', { name: /^收起/ })
+    await expect(less).toHaveAttribute('aria-expanded', 'true')
+    await expect(less).toBeFocused()
+    expect(await page.locator('.pick').count()).toBeGreaterThan(n)
+    await page.keyboard.press('Space')
+    await expect(page.locator('.pick')).toHaveCount(n)
+  })
+
   test('「保持不变」时温度区禁用：键盘和 ± 都改不了', async ({ page, login }) => {
     await open(page, login, '/control')
     await expect(page.getByRole('checkbox', { name: '保持不变' })).toHaveAttribute('aria-checked', 'true')

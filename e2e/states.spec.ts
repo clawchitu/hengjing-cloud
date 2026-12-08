@@ -166,6 +166,9 @@ test.describe('统一控制', () => {
     await expect(page.locator('[data-slot=badge]', { hasText: '等待中' })).toHaveCount(4)
     await tick(page, 3000)
     await expect(page.locator('[data-slot=badge]', { hasText: '成功' })).toHaveCount(4)
+    // 全部成功后表单清回「不变」，已选的 4 个项目还勾着
+    await expect(page.getByRole('group', { name: '系统开关' }).getByRole('button', { name: '不变' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.pick.on')).toHaveCount(4)
     // 等提示条消失再截图
     await tick(page, 6000)
     await shot(page, 'control-result')
