@@ -87,8 +87,9 @@ test.describe('新风单机版 运行模式', () => {
 test.describe('统一控制', () => {
   const search = 'input[placeholder*="按项目名称检索"]'
 
-  // 改动文档第 5 条：app_code 12（新风单机版）只禁用房间温度设定，房间开关仍在。截图名沿用 control-mixed / control-norooms
-  test('混合选择（含新风单机版）与只选新风单机版：温度设定禁用、房间开关仍可用', async ({ page, login }) => {
+  // 12/8 需求：按 app_code 三套表单。演示数据里「朝阳壹号院」同时有通用版和新风单机版（真实数据同一个集成项目里应用类型相同）
+  // 截图名沿用 control-mixed / control-norooms
+  test('混选通用版和新风单机版：提示并置灰下发；只选新风单机版：独立空气系统的表单（没有房间开关和温度）', async ({ page, login }) => {
     await login('dealer')
     await page.goto('/control')
     await tick(page, 1500)
@@ -97,13 +98,59 @@ test.describe('统一控制', () => {
     await page.locator('.pick', { hasText: '地库' }).click()
     await page.locator(search).fill('')
     await tick(page)
+    await expect(page.getByTestId('mixed-note')).toHaveText('所选项目的应用类型不同，不能一起下发，请分开选择')
+    await expect(page.locator('.btn-send')).toBeDisabled()
     await shot(page, 'control-mixed')
     for (const n of ['A栋', 'B栋', 'C栋', '会所']) await page.locator('.pick.on', { hasText: n }).click()
     await tick(page)
-    await expect(page.locator('.sec-h', { hasText: '房间开关' })).toHaveCount(1)
-    await expect(page.getByText(/该应用类型不支持温度设定/)).toBeVisible()
-    await expect(page.getByRole('slider', { name: '房间温度设定' })).toHaveAttribute('data-disabled', '')
+    await expect(page.getByTestId('mixed-note')).toHaveCount(0)
+    await expect(page.locator('.sec-h', { hasText: '房间开关' })).toHaveCount(0)
+    await expect(page.getByRole('slider', { name: '房间温度设定' })).toHaveCount(0)
+    await expect(page.getByRole('group', { name: '运行模式' }).getByRole('button')).toHaveText(['除湿', '供热', '加湿', '通风', '不变'])
+    await expect(page.getByRole('group', { name: '新风机开关' })).toBeVisible()
+    await expect(page.getByRole('group', { name: '控制类型' })).toBeVisible()
     await shot(page, 'control-norooms')
+    // 露点控制 + 露点 15.5：确认框列出新字段（演示数据，不发请求）
+    await page.getByRole('group', { name: '运行模式' }).getByRole('button', { name: '供热', exact: true }).click()
+    await page.getByRole('group', { name: '新风机开关' }).getByRole('button', { name: '开启', exact: true }).click()
+    await page.getByRole('group', { name: '控制类型' }).getByRole('button', { name: '露点控制', exact: true }).click()
+    await page.getByRole('checkbox', { name: '保持不变' }).click()
+    await page.getByRole('button', { name: '升高露点设定' }).click()
+    await tick(page)
+    await shot(page, 'control-air-dew')
+    await page.locator('.btn-send').click()
+    await tick(page, 300)
+    const dlg = page.getByRole('alertdialog')
+    for (const t of ['运行模式供热', '新风机开关开启', '控制类型露点控制', '露点设定15.5 °C']) await expect(dlg).toContainText(t)
+    await shot(page, 'control-air-confirm')
+    await dlg.getByRole('button', { name: '取消' }).click()
+    await tick(page, 300)
+    await page.getByRole('group', { name: '控制类型' }).getByRole('button', { name: '湿度控制', exact: true }).click()
+    await page.getByRole('checkbox', { name: '保持不变' }).click()
+    await tick(page)
+    await expect(page.getByRole('slider', { name: '湿度设定' })).toHaveCount(1)
+    await shot(page, 'control-air-humidity')
+  })
+
+  test('app_code 9（演示数据「苏州湖畔酒店公寓」）：运行模式只有 夏季、冬季、制热除湿、自动、不变；通用版多 除湿、通风', async ({ page, login }) => {
+    await login('dealer')
+    await page.goto('/control')
+    await tick(page, 1500)
+    await expect(page.getByRole('group', { name: '运行模式' }).getByRole('button')).toHaveText(['夏季', '冬季', '除湿', '通风', '制热除湿', '自动', '不变'])
+    await page.getByRole('group', { name: '运行模式' }).getByRole('button', { name: '除湿', exact: true }).click()
+    await shot(page, 'control-general')
+    await page.getByRole('combobox', { name: '集成项目' }).click()
+    await page.getByRole('option', { name: '苏州湖畔酒店公寓' }).click()
+    await tick(page)
+    await expect(page.getByRole('group', { name: '运行模式' }).getByRole('button')).toHaveText(['夏季', '冬季', '制热除湿', '自动', '不变'])
+    // 除湿不在 9 的表单里：回到「不变」
+    await expect(page.getByRole('group', { name: '运行模式' }).getByRole('button', { name: '不变', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('group', { name: '房间开关' })).toBeVisible()
+    await expect(page.getByRole('slider', { name: '房间温度设定' })).toHaveCount(1)
+    await page.locator('.pick', { hasText: '1号楼' }).click()
+    await page.getByRole('group', { name: '运行模式' }).getByRole('button', { name: '制热除湿', exact: true }).click()
+    await tick(page)
+    await shot(page, 'control-nine')
   })
 
   // 12/8：最近一次执行结果直接显示执行记录（等待中 → 成功）

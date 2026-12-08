@@ -107,9 +107,9 @@ describe('206 ProjectRoomSwitchSetQuery 线上字节', () => {
     expect(decodeReply(Q206, off)).toEqual({ switch: 0 })
     expect(decodeReply(Q206, on)).toEqual({ switch: 1 })
   })
-  it('显式写 0 的白名单只有 206 switch（#1）；不是 build* 组装的 { switch: 0 } 仍按「不明确的 0」拒发', () => {
+  it('显式写 0 的白名单：206 switch（#1）、203 的新风机开关和控制类型（#5、#6）；不是 build* 组装的 { switch: 0 } 仍按「不明确的 0」拒发', () => {
     expect(Object.isFrozen(EXPLICIT_ZERO_FIELDS)).toBe(true)
-    expect(EXPLICIT_ZERO_FIELDS).toEqual({ [pb.ProjectRoomSwitchSetQuerySchema.typeName]: [1] })
+    expect(EXPLICIT_ZERO_FIELDS).toEqual({ [pb.ProjectRoomSwitchSetQuerySchema.typeName]: [1], [pb.UnifiedCtrlSetQuerySchema.typeName]: [5, 6] })
     expect(() => encodeWrite('ctrl-206', Q206, { switch: 0 })).toThrow(expect.objectContaining({ kind: 'write_blocked' }))
   })
   it('写消息编码为空一律拒发（旧的「206 关 = 空 body」路径不再存在）', () => {
@@ -381,10 +381,10 @@ describe('通用：所有写消息的枚举字段，线上编码值都必须是�
       expect(() => assertEnumsDefined(Q203, { systemSwitch: -1, systemMode: v, roomSwitch: -1, roomTemp: -1 }), String(v)).toThrow(/不在枚举/)
     }
   })
-  it('已停用的 9 种运行模式（6、8–15）虽在枚举里，编码前一律拒发 write_blocked（203 与 unified-ctrls-send 同一道检查）', () => {
+  it('哪套表单都没有的 6 种运行模式（6、10、12–15）虽在枚举里，编码前一律拒发 write_blocked（203 与 unified-ctrls-send 同一道检查）', () => {
     const all = Object.values(pb.UnifiedCtrlSetQuery_OperatingMode).filter((v): v is number => typeof v === 'number')
     const retired = all.filter((v) => v !== MODE_UNCHANGED && !OPERATING_MODES.has(v))
-    expect(retired.sort((a, b) => a - b)).toEqual([6, 8, 9, 10, 11, 12, 13, 14, 15])
+    expect(retired.sort((a, b) => a - b)).toEqual([6, 10, 12, 13, 14, 15])
     for (const v of retired) {
       expect(() => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ systemMode: v })), String(v)).toThrow(expect.objectContaining({ kind: 'write_blocked' }))
       expect(() => encodeWrite('unified-ctrls-send', Q203, buildUnifiedCtrlSet({ systemMode: v, roomSwitch: 1 })), String(v)).toThrow(expect.objectContaining({ kind: 'write_blocked' }))

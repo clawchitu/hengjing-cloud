@@ -10,12 +10,13 @@ export type UnifiedLogEvent = 'confirm' | 'cancel' | 'blocked' | 'send' | 'sent'
 /** 流程里的固定代码 */
 export type FlowCode =
   | 'NOT_SENT' | 'REJECTED' | 'NO_REPLY' | 'NO_BATCH' | 'ABORTED' | 'ACCOUNT' | 'REFRESH_FAILED' | 'PROJECT_CHANGED' | 'LOCK_BUSY'
-  | 'DONE' | 'PENDING' | 'READ_FAILED'
+  | 'DONE' | 'PENDING' | 'READ_FAILED' | 'MIXED_FORMS'
 export type LogCode = FlowCode | IssueCode
 
 const LOG_CODES = new Set<string>([
-  'NOT_SENT', 'REJECTED', 'NO_REPLY', 'NO_BATCH', 'ABORTED', 'ACCOUNT', 'REFRESH_FAILED', 'PROJECT_CHANGED', 'LOCK_BUSY', 'DONE', 'PENDING', 'READ_FAILED',
+  'NOT_SENT', 'REJECTED', 'NO_REPLY', 'NO_BATCH', 'ABORTED', 'ACCOUNT', 'REFRESH_FAILED', 'PROJECT_CHANGED', 'LOCK_BUSY', 'DONE', 'PENDING', 'READ_FAILED', 'MIXED_FORMS',
   'NO_PROJECT', 'OFFLINE', 'BAD_SWITCH', 'BAD_MODE', 'TEMP_DISABLED', 'TEMP_INVALID', 'NO_CHANGES',
+  'MODE_NOT_FOR_APP', 'ROOM_NOT_FOR_APP', 'FRESH_NOT_FOR_APP', 'BAD_CONTROL_TYPE', 'DEW_INVALID', 'HUMIDITY_INVALID', 'CONTROL_TYPE_REQUIRED', 'BAD_QUERY',
 ] satisfies LogCode[])
 const ERROR_KINDS = new Set<string>([
   'unauthenticated', 'forbidden', 'unavailable', 'timeout', 'network', 'bad_request', 'server', 'ctrl', 'write_blocked', 'aborted',

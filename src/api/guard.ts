@@ -8,11 +8,11 @@
 // - 项目白名单 writeProjectCodes 按项目 code 比对（任何环境都生效）：只放行名单里的 code，
 //   名单为空则拒绝所有写操作；code 缺失、为空串、不是字符串一律拒绝。请求里用的是后端实体 id。
 // 判断不出环境时 config.ts 按生产处理，所以「不确定」等于「拦截」。
-import { fromBinary, type DescMessage } from '@bufbuild/protobuf'
-import { base64Decode, base64Encode } from '@bufbuild/protobuf/wire'
+import { fromBinary, ScalarType, type DescMessage } from '@bufbuild/protobuf'
+import { base64Decode, base64Encode, BinaryReader, WireType } from '@bufbuild/protobuf/wire'
 import { getConfig, type RuntimeConfig } from './config'
 import { ApiError } from './errors'
-import { isSendableMode, UNCHANGED } from './values'
+import { checkUnifiedValues, isSendableMode, UNCHANGED, unifiedFormOf, type UnifiedForm, type UnifiedValues } from './values'
 import * as pb from './gen/ctrl200_pb.js'
 
 /** 写接口 → 路径（相对 apiBase） */
@@ -70,7 +70,8 @@ export function isWritePath(path: string): boolean {
 export type WriteDecision = { ok: true } | { ok: false; reason: string }
 
 /** 写操作的目标项目：code 用于白名单比对，id（后端实体 id）用于请求体 */
-export interface WriteProject { id: string; code: string }
+/** programCode（app_code）只有批量统一控制的发送边界看（unifiedFormOfTargets）：决定新风 4 项放不放开；写防护的名单只认 id / code */
+export interface WriteProject { id: string; code: string; programCode?: number | string | null }
 
 /** 只读一次 id / code 并校验类型，得到不可变快照（防 getter 前后取值不同）；不合规返回 null */
 export function snapshotProject(p: unknown): WriteProject | null {
@@ -187,17 +188,82 @@ export const BODY_206 = Object.freeze({ off: 'CAA=', on: 'CAE=' } as const)
 
 /**
  * 203 / 批量统一控制里新风的 4 个字段（#5–#8，12/8 新增）。不控制必须显式传 -1：省略等于 0，而 0 是真实指令（关新风机、湿度控制）。
- * 现在没有任何界面改它们，所以发送边界只认 -1，漏带（解出 0）和其他值一律拒发。统一控制接入新风时（H5）再放开
+ * - 单项目 203（ctrl-203）：没有任何界面用它改这 4 项，发送边界只认 -1，漏带（解出 0）和其他值一律拒发。
+ * - 批量统一控制（unified-ctrls-send）：只有目标项目全是独立空气系统（app_code 12）时可以改这 4 项，其他应用类型（和没给应用类型的）
+ *   同样只认 -1。应用类型从传给 requestWrite 的项目对象上读（unifiedFormOfTargets）。放开的那一种再按 values.ts 的 checkUnifiedValues
+ *   查：取值范围、「设了露点 / 湿度必须带对应的控制类型」、不能带房间开关 / 温度、模式必须是这套表单的。
+ *   0 只能来自用户明确的选择，两道防线：build* 没登记的 0 在 ctrl.ts encodeWrite 的 assertNoImplicitZero 里拦下；
+ *   发送边界按字节查这 4 个字段都按 proto 的线上类型写出来了、各一次（明确的 0 是显式写出的，见 ctrl.ts EXPLICIT_ZERO_FIELDS），漏带的不发——直接调 requestWrite 也绕不过
  */
 export const FRESH_203 = Object.freeze(['freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const)
 
+/** FRESH_203 四个字段的 proto 字段号（顺序同 FRESH_203） */
+const FRESH_203_NO = [5, 6, 7, 8] as const
+
+function scalarWire(t: ScalarType): WireType {
+  switch (t) {
+    case ScalarType.STRING: case ScalarType.BYTES: return WireType.LengthDelimited
+    case ScalarType.FLOAT: case ScalarType.FIXED32: case ScalarType.SFIXED32: return WireType.Bit32
+    case ScalarType.DOUBLE: case ScalarType.FIXED64: case ScalarType.SFIXED64: return WireType.Bit64
+    default: return WireType.Varint
+  }
+}
+
+/**
+ * 写请求体的字节逐字段核对（含嵌套消息），返回顶层各字段号出现的次数。不合规就抛错（调用方转成 write_blocked）：
+ * - 每个字段的线上类型必须和 proto 一致。生成的解码器不看线上类型（见 ctrl.ts assertWireTypes 的说明），线上类型不对的字段
+ *   本地照样解出值，而按规范实现的解码器会把它当未知字段跳过、等于没带（解成 0）——两边看到的不是同一份指令；
+ * - 不能有 proto 里没有的字段、分组；
+ * - 单值字段不能出现两次（后出现的会覆盖前面的）。列表字段可以是逐个写或 packed
+ */
+function scanWriteWire(schema: DescMessage, bytes: Uint8Array): Map<number, number> {
+  const out = new Map<number, number>()
+  const r = new BinaryReader(bytes)
+  while (r.pos < r.len) {
+    const [no, wt] = r.tag()
+    const f = schema.fields.find((x) => x.number === no)
+    if (!f) throw new Error(`${schema.typeName} 没有字段 #${no}`)
+    const n = (out.get(no) ?? 0) + 1
+    out.set(no, n)
+    const list = f.fieldKind === 'list'
+    if (!list && n > 1) throw new Error(`${schema.typeName} #${no} 出现了 ${n} 次`)
+    const kind = list ? f.listKind : f.fieldKind
+    if (kind === 'message') {
+      if (wt !== WireType.LengthDelimited) throw new Error(`${schema.typeName} #${no} 的线上类型是 ${wt}`)
+      scanWriteWire(f.message!, r.bytes())
+      continue
+    }
+    if (kind !== 'scalar' && kind !== 'enum') throw new Error(`${schema.typeName} #${no} 的字段类型不支持`)
+    const want = kind === 'enum' ? WireType.Varint : scalarWire(f.scalar!)
+    // 数值列表可以 packed（长度分隔）；其余必须是字段本来的线上类型
+    if (wt !== want && !(list && want !== WireType.LengthDelimited && wt === WireType.LengthDelimited)) throw new Error(`${schema.typeName} #${no} 的线上类型是 ${wt}，应为 ${want}`)
+    r.skip(wt, no)
+  }
+  return out
+}
+
+/**
+ * 批量统一控制的目标项目用哪套表单（发送边界用）：从传给 requestWrite 的项目对象上读 programCode（就是 app_code）。
+ * 读不到、没给的按通用表单（新风 4 项必须全是 -1）；目标项目不是同一套表单的不发
+ */
+export function unifiedFormOfTargets(projects: readonly unknown[]): UnifiedForm {
+  const forms = new Set<UnifiedForm>()
+  for (const p of Array.isArray(projects) ? projects : []) {
+    let code: unknown
+    try { code = (p as { programCode?: unknown } | null)?.programCode } catch { code = undefined }
+    forms.add(unifiedFormOf(code))
+  }
+  if (forms.size > 1) throw new ApiError('write_blocked', '所选项目的应用类型不同，不能用同一份指令下发，未下发')
+  return [...forms][0] ?? 'general'
+}
+
 /**
  * 发送边界的枚举检查（http.ts requestWrite 在发出前调用，直接调 requestWrite 也绕不过）：
- * 把 body（Query 的 base64，只认规范写法）按该写接口的 schema 解码：所有枚举字段必须在枚举里；203 / 批量统一控制的运行模式只能是 0（不变）或界面可选的模式，
- * 新风 4 个字段必须都是 -1（FRESH_203）。
+ * 把 body（Query 的 base64，只认规范写法）按该写接口的 schema 解码：所有枚举字段必须在枚举里；203 / 批量统一控制的运行模式只能是 0（不变）或界面可选的模式；
+ * 新风 4 个字段（FRESH_203）只对目标项目是 app_code 12 的批量统一控制放开（form = 'air'），其余必须都是 -1；批量统一控制再按 checkUnifiedValues 和表单查。
  * body 缺失、不是字符串、为空、解不出来一律拒发；206 只认 BODY_206 的两种
  */
-export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
+export function assertWriteBodyEnums(op: WriteOp, body: unknown, form: UnifiedForm = 'general'): void {
   const schema = WRITE_QUERY_SCHEMAS[op]
   if (!schema) throw new ApiError('write_blocked', `未登记的写操作：${op}`)
   if (typeof body !== 'string') throw new ApiError('write_blocked', '写请求体缺少 body，未下发')
@@ -207,10 +273,14 @@ export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
     throw new ApiError('write_blocked', `全部房间开关的请求体只能是 ${BODY_206.off}（关）或 ${BODY_206.on}（开），未下发`)
   }
   let decoded: Record<string, unknown>
+  let bytes: Uint8Array
+  let seen: Map<number, number>
   try {
-    const bytes = base64Decode(body)
+    bytes = base64Decode(body)
     // 只认规范 base64（encodeMessage 的输出）：带空白、base64url、中间带填充的拼接串等，本地和后端可能解出不同的字节，一律拒发
     if (base64Encode(bytes) !== body) throw new Error('不是规范 base64')
+    // 字节逐字段核对线上类型、未知字段、重复字段（本地解码器不看这些，后端的解码器可能和本地解出不一样的值）
+    seen = scanWriteWire(schema, bytes)
     decoded = fromBinary(schema, bytes) as unknown as Record<string, unknown>
   } catch (e) {
     throw new ApiError('write_blocked', '写请求体无法按 proto 解码，未下发', { cause: e })
@@ -218,7 +288,18 @@ export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
   assertEnumsDefined(schema, decoded)
   if (op === 'ctrl-203' || op === 'unified-ctrls-send') {
     if (!isSendableMode(decoded.systemMode)) throw new ApiError('write_blocked', `运行模式 ${String(decoded.systemMode)} 不是可选的模式，未下发`)
-    const bad = FRESH_203.find((k) => decoded[k] !== UNCHANGED)
-    if (bad) throw new ApiError('write_blocked', `统一控制字段 ${bad} 为 ${String(decoded[bad])}，不控制新风必须显式传 -1，未下发`)
+    // 新风 4 项（#5–#8）必须每个都写在字节里、各出现一次：漏带的字段解出来是 0，和明确的「关新风机 / 湿度控制」分不出来，
+    // 所以按字节查在不在（明确的 0 由 ctrl.ts 的 EXPLICIT_ZERO_FIELDS 显式写出；-1 和其他值本来就会写出）。
+    // 线上类型不对、重复的字段已经在上面 scanWriteWire 里拒掉，所以「出现一次」就是「按 proto 的类型写了一次」
+    const absent = FRESH_203.find((_k, i) => seen.get(FRESH_203_NO[i]) !== 1)
+    if (absent) throw new ApiError('write_blocked', `统一控制字段 ${absent} 没有写进请求体（或重复），不控制新风必须显式传 -1，未下发`)
+    // 新风 4 项只对「目标项目全是独立空气系统（app_code 12）的批量统一控制」放开；其余（单项目 203、其他应用类型、没给应用类型）必须全是 -1
+    if (op === 'ctrl-203' || form !== 'air') {
+      const bad = FRESH_203.find((k) => decoded[k] !== UNCHANGED)
+      if (bad) throw new ApiError('write_blocked', `统一控制字段 ${bad} 为 ${String(decoded[bad])}，不控制新风必须显式传 -1，未下发`)
+    }
+    // 取值规则：批量按目标项目的表单查；单项目 203 没有界面用，按通用表单查（模式只能是通用表单的）
+    const bad = checkUnifiedValues(decoded as unknown as UnifiedValues, op === 'ctrl-203' ? 'general' : form)
+    if (bad) throw new ApiError('write_blocked', `${bad}，未下发`)
   }
 }

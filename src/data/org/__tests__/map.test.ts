@@ -34,20 +34,25 @@ describe('app_code 能力', () => {
     expect(toAppCode('1.5')).toBe(0)
   })
   it('1 通用版：有房间温控、温度可设、没有新风运行设置', () => {
-    expect(capabilitiesOf(APP_CODE.GENERAL)).toEqual({ appCode: 1, thermostat: true, roomTemp: true, freshAirSettings: false, freshAirPage: true })
+    expect(capabilitiesOf(APP_CODE.GENERAL)).toEqual({ appCode: 1, thermostat: true, roomTemp: true, freshAirSettings: false, freshAirPage: true, unifiedForm: 'general' })
   })
   it('12 独立空气系统：没有房间温控、温度不可设、有新风运行设置', () => {
-    expect(capabilitiesOf('12')).toEqual({ appCode: 12, thermostat: false, roomTemp: false, freshAirSettings: true, freshAirPage: true })
+    expect(capabilitiesOf('12')).toEqual({ appCode: 12, thermostat: false, roomTemp: false, freshAirSettings: true, freshAirPage: true, unifiedForm: 'air' })
   })
   it('8 按 1 处理（后端 12/8，推翻 11/26「8 按 12」）：有房间温控、可设温度；没有新风除湿机页，也没有新风运行设置', () => {
-    expect(capabilitiesOf(8)).toEqual({ appCode: 8, thermostat: true, roomTemp: true, freshAirSettings: false, freshAirPage: false })
+    expect(capabilitiesOf(8)).toEqual({ appCode: 8, thermostat: true, roomTemp: true, freshAirSettings: false, freshAirPage: false, unifiedForm: 'general' })
     expect(capabilitiesOf('8')).toEqual(capabilitiesOf(8))
   })
   it('其他编码（4、6、7、9、11、1000）和 1 一样：有房间温控、统一控制可设温度、没有新风运行设置（负责人 11/26 08:47 黑名单）', () => {
     for (const c of [4, 6, 7, 9, 11, 1000, '4']) expect(capabilitiesOf(c as never), String(c)).toMatchObject({ thermostat: true, roomTemp: true, freshAirSettings: false, freshAirPage: true })
   })
   it('缺失或无法解析：温控页照常显示（只有 12 无面板），但统一控制温度禁用', () => {
-    for (const c of [null, undefined, '', 'abc', 0]) expect(capabilitiesOf(c as never), String(c)).toEqual({ appCode: 0, thermostat: true, roomTemp: false, freshAirSettings: false, freshAirPage: true })
+    for (const c of [null, undefined, '', 'abc', 0]) expect(capabilitiesOf(c as never), String(c)).toEqual({ appCode: 0, thermostat: true, roomTemp: false, freshAirSettings: false, freshAirPage: true, unifiedForm: 'general' })
+  })
+  it('统一控制的表单（12/8 需求）：12 是 air，9 是 nine，其余（1、8、4、7、11、1000、缺失）都是 general', () => {
+    expect(capabilitiesOf(12).unifiedForm).toBe('air')
+    expect(capabilitiesOf('9').unifiedForm).toBe('nine')
+    for (const c of [1, 8, 4, 6, 7, 11, 1000, 0, null, undefined, 'abc', 90, 120]) expect(capabilitiesOf(c as never).unifiedForm, String(c)).toBe('general')
     expect(Object.keys(capabilitiesOf(1))).not.toContain('supported')
   })
   it('hasRooms / isStandalone 与能力一致（演示数据的 11/21/31 都有房间）', () => {
