@@ -3,6 +3,7 @@ import ReactECharts from 'echarts-for-react'
 import type { EChartsOption } from 'echarts'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faChevronLeft, faChevronRight } from '@fortawesome/free-solid-svg-icons'
+import { pagerItems } from './pager'
 
 export { FontAwesomeIcon as Icon }
 
@@ -56,17 +57,17 @@ export function Chart({ option, height = 300, style }: { option: object; height?
   return <ReactECharts option={opt as EChartsOption} style={{ height, width: '100%', ...style }} notMerge lazyUpdate opts={{ renderer: 'svg' }} />
 }
 
-export function Pager({ total, page, size, onPage, label }: { total: number; page: number; size: number; onPage: (p: number) => void; label?: ReactNode }) {
+export function Pager({ total, page, size, onPage, label, disabled }: { total: number; page: number; size: number; onPage: (p: number) => void; label?: ReactNode; /** 加载中：全部按钮禁用 */ disabled?: boolean }) {
   const pages = Math.max(1, Math.ceil(total / size))
   return (
     <div className="pager">
       <span>{label ?? <>共 <b className="num" style={{ color: 'var(--text-2)' }}>{total}</b> 条</>}</span>
       <div className="pages">
-        <button disabled={page <= 1} onClick={() => onPage(page - 1)}><FontAwesomeIcon icon={faChevronLeft} size="xs" /></button>
-        {Array.from({ length: pages }, (_, i) => (
-          <button key={i} className={page === i + 1 ? 'on' : ''} onClick={() => onPage(i + 1)}>{i + 1}</button>
-        ))}
-        <button disabled={page >= pages} onClick={() => onPage(page + 1)}><FontAwesomeIcon icon={faChevronRight} size="xs" /></button>
+        <button aria-label="上一页" disabled={disabled || page <= 1} onClick={() => onPage(page - 1)}><FontAwesomeIcon icon={faChevronLeft} size="xs" /></button>
+        {pagerItems(pages, page).map((p, i) => p === 0
+          ? <span key={`gap-${i}`} className="gap" aria-hidden="true">…</span>
+          : <button key={p} className={page === p ? 'on' : ''} aria-current={page === p ? 'page' : undefined} disabled={disabled} onClick={() => onPage(p)}>{p}</button>)}
+        <button aria-label="下一页" disabled={disabled || page >= pages} onClick={() => onPage(page + 1)}><FontAwesomeIcon icon={faChevronRight} size="xs" /></button>
       </div>
     </div>
   )

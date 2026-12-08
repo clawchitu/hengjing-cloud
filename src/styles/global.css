@@ -147,6 +147,8 @@ tbody[data-slot="table-body"] > tr:hover > td { background: #fafcfe; }
 .pager button { width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--line); background: #fff; font-size: 13px; color: var(--text-2); }
 .pager button.on { background: var(--primary); color: #fff; border-color: var(--primary); }
 .pager button:disabled { opacity: .4; cursor: default; }
+.pager button.on:disabled { opacity: 1; }
+.pager .gap { width: 30px; height: 30px; display: grid; place-items: center; color: var(--faint); }
 
 
 .kpi { padding: 16px 18px; }

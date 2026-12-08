@@ -41,6 +41,8 @@ const READ_ROUTES: readonly (readonly [Method, string])[] = [
   ['POST', '/projects/frequent'], // 首页常用项目
   ['POST', '/weather'], // 首页天气：实时 + 7 天（S7b）
   ['POST', '/weather24'], // 首页天气：24 小时（S7b）
+  ['POST', '/ctrl/operate-logs'], // 操作日志列表（只读查询，不是 ctrl 下发）
+  ['POST', '/device-alarms'], // 故障报警列表（只读查询；侧栏角标会让每个页面都请求它）
   ...CTRL_READ_PATHS.map((p) => ['POST', p] as const),
 ]
 export const READ_ALLOW: readonly string[] = Object.freeze(READ_ROUTES.map(([m, p]) => `${m} ${p}`))
