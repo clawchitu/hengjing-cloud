@@ -443,6 +443,22 @@ describe('三套表单', () => {
     expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 11, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: -1, controlType: 0, dewPoint: -1, humiditySet: 51 })
   })
 
+  it('app_code 12：下发成功后新风表单也清回「不变」（露点、湿度回默认并保持不变），已选项目保留', async () => {
+    const be = await openAir()
+    await click(inGroupBtn('新风机开关', '关闭'))
+    await click(inGroupBtn('控制类型', '露点控制'))
+    await click(keep())
+    await click(screen.getByRole('button', { name: '升高露点设定' }))
+    await confirmSend(be)
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
+    expect(screen.getByRole('checkbox', { name: '独立空气系统测试' }).getAttribute('aria-checked')).toBe('true')
+    // 再选露点控制：设定框回到默认（保持不变、15）
+    await click(inGroupBtn('控制类型', '露点控制'))
+    expect(keep().getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('slider', { name: '露点设定' }).getAttribute('aria-valuenow')).toBe('15')
+  })
+
   it('app_code 12：露点调好后把控制类型改回「不变」→ 露点不下发；改成湿度控制 → 露点也不下发', async () => {
     const be = await openAir()
     await click(inGroupBtn('控制类型', '露点控制'))
@@ -481,9 +497,9 @@ describe('三套表单', () => {
     await confirmSend(be)
     expect(sentQuery(be)).toEqual({ systemSwitch: 1, systemMode: 0, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })
     await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
-    // 再切回 air：上次在 air 里选的新风项不会还在
+    // 再切回 air：上次在 air 里选的新风项不会还在；刚才那次下发成功后表单已清空，系统开关也回到「不变」
     await pickGroup('独立空气系统')
-    expect(pvRows()).toEqual(['系统开关开启', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
   })
 
   it('两套表单都有的模式（除湿、通风）切换后保留', async () => {
@@ -715,6 +731,102 @@ describe('下发：一次请求带全部已选项目，结果照执行记录显�
     expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1)
   })
 
+  /** 表单现在填了什么（按下的按钮 + 温度「保持不变」是否勾着） */
+  const formNow = () => ({
+    pressed: screen.getAllByRole('button', { pressed: true }).map((b) => b.textContent),
+    keep: keep().getAttribute('aria-checked'),
+    picked: screen.getAllByRole('checkbox', { checked: true }).map((c) => c.getAttribute('aria-label')).filter(Boolean),
+  })
+  const FILLED = { pressed: ['不变', '不变', '全部开启'], keep: 'false', picked: ['测试项目0829'] }
+  const CLEARED = { pressed: ['不变', '不变', '不变'], keep: 'true', picked: ['测试项目0829'] }
+
+  it('执行记录全部成功：表单清回「不变」，已选项目保留；再点下发不会原样重发', async () => {
+    fakeClock()
+    resultOf = (_r, n) => ({ result: n < 2 ? 1 : 2 })
+    const be = backend()
+    await click(okIn(await prepare()))
+    await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1))
+    await advance(RECORD_FIRST_MS + 50)
+    // 还在等结果：不清
+    await waitFor(() => expect(resultRows()[0][1]).toBe('等待中'))
+    expect(formNow()).toEqual(FILLED)
+    await advance(RECORD_EVERY_MS + 50)
+    await advance(RECORD_EVERY_MS + 50)
+    await waitFor(() => expect(resultRows()[0][1]).toBe('成功'))
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(formNow()).toEqual(CLEARED)
+    // 温度回到默认值，预览里各项都是「不变」
+    expect(screen.getByRole('slider', { name: '房间温度设定' }).getAttribute('aria-valuenow')).toBe('26')
+    await click(sendBtn())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1)
+  })
+
+  it.each([
+    ['失败', 3],
+    ['超时', 4],
+    ['一直等待中', 1],
+  ])('执行记录是「%s」：已填内容保留', async (_label, result) => {
+    fakeClock()
+    resultOf = () => ({ result, message: 'x' })
+    const be = backend()
+    await click(okIn(await prepare()))
+    await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1))
+    for (let t = 0; t <= RECORD_WINDOW_MS; t += RECORD_EVERY_MS) await advance(RECORD_EVERY_MS)
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(formNow()).toEqual(FILLED)
+  })
+
+  it('两个项目一个成功一个失败：已填内容保留', async () => {
+    fakeClock()
+    resultOf = (r) => (r.project_id === 'p1' ? { result: 2 } : { result: 3, message: '控制屏未连接' })
+    const be = twoBackend()
+    await click(okIn(await prepare(['测试项目0829', '独立空气系统测试'])))
+    await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1))
+    await advance(RECORD_FIRST_MS + 50)
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(formNow()).toEqual({ ...FILLED, picked: ['测试项目0829', '独立空气系统测试'] })
+  })
+
+  it('发送没有应答：已填内容保留', async () => {
+    fakeClock()
+    const be = backend({ '/ctrl/unified-ctrls-send': () => json({ code: 13, message: 'internal' }, 500) })
+    await click(okIn(await prepare()))
+    await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+    await advance(RECORD_WINDOW_MS)
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1)
+    expect(formNow()).toEqual(FILLED)
+  })
+
+  it('没发出（确认后刷新发现项目离线）：已填内容保留', async () => {
+    let n = 0
+    const be = backend({ '/ctrl/projects': () => json({ project_entities: n++ ? PROJECTS.map((p) => (p.id === 'p1' ? { ...p, online: false } : p)) : PROJECTS }) })
+    await click(okIn(await prepare()))
+    expect(await screen.findByText(`未下发：测试项目0829：${TEXT.offline}`)).toBeTruthy()
+    expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(0)
+    expect(formNow()).toEqual(FILLED)
+  })
+
+  it('两个项目只查到一条记录且是成功（另一个项目没有记录）：不算全部成功，已填内容保留', async () => {
+    fakeClock()
+    // 后端收了两个项目，执行记录里只有 p1 的一条
+    const be = twoBackend({ '/ctrl/unified-ctrls-send': () => { db.unshift(seedRec('B1', 'p1')); return json({ batch_id: 'B1', total: 2 }) } })
+    await click(okIn(await prepare(['测试项目0829', '独立空气系统测试'])))
+    await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1))
+    for (let t = 0; t <= RECORD_WINDOW_MS; t += RECORD_EVERY_MS) await advance(RECORD_EVERY_MS)
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(resultRows().map((r) => [r[0], r[1]])).toEqual([['测试项目0829', '成功']])
+    expect(formNow()).toEqual({ ...FILLED, picked: ['测试项目0829', '独立空气系统测试'] })
+  })
+
+  it('后端拒绝：已填内容保留', async () => {
+    backend({ '/ctrl/unified-ctrls-send': () => json({ code: 7, message: 'no permission' }, 403) })
+    await click(okIn(await prepare()))
+    expect(await screen.findByText(/^下发失败：/)).toBeTruthy()
+    expect(formNow()).toEqual(FILLED)
+  })
+
   it.each([
     ['失败', 3, '控制屏未连接', '失败 1 个。未自动重试'],
     ['超时', 4, '控制屏 30 秒内未回调', '超时 1 个。未自动重试'],
@@ -795,6 +907,8 @@ describe('下发：一次请求带全部已选项目，结果照执行记录显�
       reject = true
       // 这期间同账号在别处又发了一批：被拒之后表里应是它（最近一批），不是本页控制器里留着的上一批
       db.unshift(seedRec('B9', 'p1', { operate_time: '2026-12-08 02:00:00' }))
+      // 上一次成功后表单已清空：重新填一项再发
+      await click(screen.getByRole('button', { name: '全部开启' }))
       await click(sendBtn())
       await click(okIn(await screen.findByRole('alertdialog')))
       expect(await screen.findByText(/^下发失败：/)).toBeTruthy()

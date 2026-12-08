@@ -233,6 +233,13 @@ export default function Control() {
   const modeLabel = MODES.find((m) => m.value === mode)?.label ?? TEXT.unchanged
   const ctlLabel = ctl === 'dew' ? TEXT.controlDew : ctl === 'humidity' ? TEXT.controlHumidity : TEXT.unchanged
 
+  /** 表单清回进页面时的样子（各项「不变」、数值回默认）；不动已选项目和集成项目 */
+  const resetForm = () => {
+    setPower('不变'); setMode(MODE_UNCHANGED)
+    setRoomSw('不变'); setKeep(true); setTemp(26)
+    setFresh('不变'); setCtl('none'); setKeepDew(true); setDew(15); setKeepHum(true); setHum(50)
+  }
+
   const send = async () => {
     if (busy || lockNote || mixedNote) return
     if (!picked.length) return toast('请至少选择一个项目', true)
@@ -258,7 +265,15 @@ export default function Control() {
     if (r.kind === 'no-reply') return toast(TEXT.noReply, true)
     // 提示只数记录里的状态，不加自己的判断
     const n = (k: RecordResult) => r.rows.filter((x) => x.result === k).length
-    if (r.rows.length > 0 && n('success') === r.rows.length) return toast(`${RESULT_LABEL.success}（${r.rows.length} 个项目）`)
+    if (r.rows.length > 0 && n('success') === r.rows.length) {
+      // 记录条数不够（有项目还没有记录）不算全部成功：提示照旧，表单不清
+      if (r.rows.length < s.targets.length) return toast(`${RESULT_LABEL.success}（${r.rows.length} 个项目）`)
+      // 这一批的执行记录全部是「成功」：把表单清回「不变」（已选项目保留）。
+      // 不清的话，再点一次「确认下发」会把同一条指令原样再发一遍（12/8 走查）。
+      // 失败、超时、还在等待中、没有应答、没发出、被拒：都保留已填内容，方便核对后重试
+      resetForm()
+      return toast(`${RESULT_LABEL.success}（${r.rows.length} 个项目）`)
+    }
     const parts = (['success', 'failure', 'timeout', 'pending'] as const).filter((k) => n(k)).map((k) => `${RESULT_LABEL[k]} ${n(k)} 个`)
     toast(parts.length ? `${parts.join('，')}。未自动重试` : '已下发，执行记录见下方', parts.length > 0)
   }
@@ -306,7 +321,7 @@ export default function Control() {
             )
           })}
           {ps.length === 0 && <div className="faint" style={{ textAlign: 'center', padding: 20, fontSize: 13 }}>没有匹配的项目</div>}
-          {ps.length > 7 && <div className="c muted" style={{ fontSize: 12.5, marginTop: 10, cursor: 'pointer', textAlign: 'center' }} onClick={() => setExpand(!expand)}>{expand ? '收起' : `展开其余 ${ps.length - 7} 个项目`} <Icon icon={expand ? faChevronUp : faChevronDown} size="xs" /></div>}
+          {ps.length > 7 && <button type="button" className="pick-more muted" aria-expanded={expand} onClick={() => setExpand(!expand)}>{expand ? '收起' : `展开其余 ${ps.length - 7} 个项目`} <Icon icon={expand ? faChevronUp : faChevronDown} size="xs" /></button>}
         </Card>
 
         <Card>
