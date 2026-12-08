@@ -12,7 +12,7 @@ import { fromBinary, type DescMessage } from '@bufbuild/protobuf'
 import { base64Decode, base64Encode } from '@bufbuild/protobuf/wire'
 import { getConfig, type RuntimeConfig } from './config'
 import { ApiError } from './errors'
-import { checkUnifiedValues, isSendableMode, UNCHANGED, type UnifiedValues } from './values'
+import { checkUnifiedValues, isSendableMode, UNCHANGED, unifiedFormOf, type UnifiedForm, type UnifiedValues } from './values'
 import * as pb from './gen/ctrl200_pb.js'
 
 /** 写接口 → 路径（相对 apiBase） */
@@ -70,7 +70,8 @@ export function isWritePath(path: string): boolean {
 export type WriteDecision = { ok: true } | { ok: false; reason: string }
 
 /** 写操作的目标项目：code 用于白名单比对，id（后端实体 id）用于请求体 */
-export interface WriteProject { id: string; code: string }
+/** programCode（app_code）只有批量统一控制的发送边界看（unifiedFormOfTargets）：决定新风 4 项放不放开；写防护的名单只认 id / code */
+export interface WriteProject { id: string; code: string; programCode?: number | string | null }
 
 /** 只读一次 id / code 并校验类型，得到不可变快照（防 getter 前后取值不同）；不合规返回 null */
 export function snapshotProject(p: unknown): WriteProject | null {
@@ -188,20 +189,35 @@ export const BODY_206 = Object.freeze({ off: 'CAA=', on: 'CAE=' } as const)
 /**
  * 203 / 批量统一控制里新风的 4 个字段（#5–#8，12/8 新增）。不控制必须显式传 -1：省略等于 0，而 0 是真实指令（关新风机、湿度控制）。
  * - 单项目 203（ctrl-203）：没有任何界面用它改这 4 项，发送边界只认 -1，漏带（解出 0）和其他值一律拒发。
- * - 批量统一控制（unified-ctrls-send）：独立空气系统（app_code 12）的表单可以改这 4 项。发送边界拿不到项目的应用类型，
- *   按 values.ts 的 checkUnifiedValues 查这份指令本身：取值范围、「设了露点 / 湿度必须带对应的控制类型」、新风 4 项不能和房间开关 / 温度
- *   出现在同一份指令里、模式要和这份指令属于的表单对得上。按应用类型的那一层在 ctrl.ts 的 sendUnifiedCtrls（发送前）和 rules.ts（规则层）。
+ * - 批量统一控制（unified-ctrls-send）：只有目标项目全是独立空气系统（app_code 12）时可以改这 4 项，其他应用类型（和没给应用类型的）
+ *   同样只认 -1。应用类型从传给 requestWrite 的项目对象上读（unifiedFormOfTargets）。放开的那一种再按 values.ts 的 checkUnifiedValues
+ *   查：取值范围、「设了露点 / 湿度必须带对应的控制类型」、不能带房间开关 / 温度、模式必须是这套表单的。
  *   0 只能来自用户明确的选择：漏带的字段解出 0，在 ctrl.ts encodeWrite 的 assertNoImplicitZero 里拦下
  */
 export const FRESH_203 = Object.freeze(['freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const)
 
 /**
+ * 批量统一控制的目标项目用哪套表单（发送边界用）：从传给 requestWrite 的项目对象上读 programCode（就是 app_code）。
+ * 读不到、没给的按通用表单（新风 4 项必须全是 -1）；目标项目不是同一套表单的不发
+ */
+export function unifiedFormOfTargets(projects: readonly unknown[]): UnifiedForm {
+  const forms = new Set<UnifiedForm>()
+  for (const p of Array.isArray(projects) ? projects : []) {
+    let code: unknown
+    try { code = (p as { programCode?: unknown } | null)?.programCode } catch { code = undefined }
+    forms.add(unifiedFormOf(code))
+  }
+  if (forms.size > 1) throw new ApiError('write_blocked', '所选项目的应用类型不同，不能用同一份指令下发，未下发')
+  return [...forms][0] ?? 'general'
+}
+
+/**
  * 发送边界的枚举检查（http.ts requestWrite 在发出前调用，直接调 requestWrite 也绕不过）：
  * 把 body（Query 的 base64，只认规范写法）按该写接口的 schema 解码：所有枚举字段必须在枚举里；203 / 批量统一控制的运行模式只能是 0（不变）或界面可选的模式；
- * 单项目 203 的新风 4 个字段必须都是 -1（FRESH_203），批量统一控制按 checkUnifiedValues 查。
+ * 新风 4 个字段（FRESH_203）只对目标项目是 app_code 12 的批量统一控制放开（form = 'air'），其余必须都是 -1；批量统一控制再按 checkUnifiedValues 和表单查。
  * body 缺失、不是字符串、为空、解不出来一律拒发；206 只认 BODY_206 的两种
  */
-export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
+export function assertWriteBodyEnums(op: WriteOp, body: unknown, form: UnifiedForm = 'general'): void {
   const schema = WRITE_QUERY_SCHEMAS[op]
   if (!schema) throw new ApiError('write_blocked', `未登记的写操作：${op}`)
   if (typeof body !== 'string') throw new ApiError('write_blocked', '写请求体缺少 body，未下发')
@@ -222,11 +238,13 @@ export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
   assertEnumsDefined(schema, decoded)
   if (op === 'ctrl-203' || op === 'unified-ctrls-send') {
     if (!isSendableMode(decoded.systemMode)) throw new ApiError('write_blocked', `运行模式 ${String(decoded.systemMode)} 不是可选的模式，未下发`)
-    if (op === 'ctrl-203') {
+    // 新风 4 项只对「目标项目全是独立空气系统（app_code 12）的批量统一控制」放开；其余（单项目 203、其他应用类型、没给应用类型）必须全是 -1
+    if (op === 'ctrl-203' || form !== 'air') {
       const bad = FRESH_203.find((k) => decoded[k] !== UNCHANGED)
       if (bad) throw new ApiError('write_blocked', `统一控制字段 ${bad} 为 ${String(decoded[bad])}，不控制新风必须显式传 -1，未下发`)
-    } else {
-      const bad = checkUnifiedValues(decoded as unknown as UnifiedValues)
+    }
+    if (op === 'unified-ctrls-send') {
+      const bad = checkUnifiedValues(decoded as unknown as UnifiedValues, form)
       if (bad) throw new ApiError('write_blocked', `${bad}，未下发`)
     }
   }

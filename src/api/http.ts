@@ -17,7 +17,7 @@
 // 收到未认证直接结束这次下发（WRITE_AUTH_TEXT），绝不重放；真正调用 fetch 前同步执行一次 beforeSend 复核。
 import { getConfig } from './config'
 import { ApiError, errorFromResponse, errorFromThrown } from './errors'
-import { assertWriteAllowed, assertWriteBodyEnums, isNonCanonicalPath, isWritePath, WRITE_ROUTES, type WriteOp, type WriteProject } from './guard'
+import { assertWriteAllowed, assertWriteBodyEnums, isNonCanonicalPath, unifiedFormOfTargets, isWritePath, WRITE_ROUTES, type WriteOp, type WriteProject } from './guard'
 import { __resetIdleForTests, IDLE_LOGOUT_TEXT, isIdleExpired, notifyIdleExpired } from './idle'
 import { __resetSessionChannelForTests, hasSessionChannel, postSession, type SessionMessage } from './sessionChannel'
 import { clearTokens, isTokens, jwtSub, readTokens, tokensFromResponse, writeTokens, type Tokens } from './tokens'
@@ -285,7 +285,8 @@ export async function requestWrite<T>(op: WriteOp, projects: readonly WriteProje
   if (extra.length) throw new ApiError('write_blocked', `写请求体不能带字段：${extra.join('、')}`)
   if (copy.user_id !== undefined && typeof copy.user_id !== 'string') throw new ApiError('write_blocked', '写请求体 user_id 不是字符串')
   // 发送边界的枚举检查：直接调 requestWrite 也绕不过（201/203/204/206 与批量都经这里）
-  assertWriteBodyEnums(op, copy.body)
+  // 批量统一控制：新风 4 项只对 app_code 12 的项目放开，所以这里要看目标项目的应用类型（项目对象上的 programCode）
+  assertWriteBodyEnums(op, copy.body, op === 'unified-ctrls-send' ? unifiedFormOfTargets(projects) : 'general')
   const payload = { ...copy, ...target }
   try {
     return await writeOnce<T>(WRITE_ROUTES[op], { ...opts, method: 'POST', body: payload })

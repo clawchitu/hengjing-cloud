@@ -83,18 +83,34 @@ describe('203：新风 4 个字段（#5–#8）每次都显式 -1', () => {
   }
 
   const none = { systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH }
-  it('unified-ctrls-send 发送边界（不知道应用类型）：合规的新风指令放行；单项目 203 同样的 body 一律拒发', async () => {
+  const A12 = { id: P1.id, code: P1.code, programCode: 12 }
+  it('unified-ctrls-send 发送边界：新风 4 项只对 app_code 12 的项目放开；其他类型、没给应用类型、单项目 203，同样的 body 一律拒发', async () => {
     const be = be203()
     const ok = [{ freshDehumidifierSwitch: 1 }, { freshDehumidifierSwitch: 0 }, { controlType: 1 }, { controlType: 0 }, { controlType: 1, dewPoint: 13.5 }, { controlType: 0, humiditySet: 45 }, { systemMode: 9, controlType: 1, dewPoint: 18, freshDehumidifierSwitch: 1, systemSwitch: 1 }]
     for (const c of ok) {
       const body = encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, ...c })
-      await requestWrite('unified-ctrls-send', [P1], { body })
-      await expect(requestWrite('ctrl-203', [P1], { body }), JSON.stringify(c)).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/必须显式传 -1，未下发/) })
+      await requestWrite('unified-ctrls-send', [A12], { body })
+      await requestWrite('unified-ctrls-send', [{ ...A12, programCode: '12' }], { body })
+      const only = { kind: 'write_blocked', message: expect.stringMatching(/必须显式传 -1，未下发/) }
+      for (const code of [1, 8, 9, 4, 0, undefined, null, 'abc', '1']) await expect(requestWrite('unified-ctrls-send', [{ ...A12, programCode: code }], { body }), JSON.stringify([code, c])).rejects.toMatchObject(only)
+      await expect(requestWrite('unified-ctrls-send', [P1], { body }), JSON.stringify(c)).rejects.toMatchObject(only)
+      await expect(requestWrite('ctrl-203', [P1], { body }), JSON.stringify(c)).rejects.toMatchObject(only)
+      await expect(requestWrite('ctrl-203', [A12], { body }), JSON.stringify(c)).rejects.toMatchObject(only)
     }
-    expect(be.callsTo(BATCH)).toHaveLength(ok.length)
+    expect(be.callsTo(BATCH)).toHaveLength(ok.length * 2)
+    be.calls.length = 0
+    // 目标项目不是同一套表单：发送边界自己也拦（不靠 sendUnifiedCtrls）
+    const plain = encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, systemSwitch: 1 })
+    await expect(requestWrite('unified-ctrls-send', [A12, { id: '6aa3a0ade8f3372b86b15b05', code: '260911001', programCode: 1 }], { body: plain })).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/应用类型不同/) })
+    expect(be.calls).toHaveLength(0)
+    // 12 的项目带房间开关、别的表单的模式：拒发
+    for (const c of [{ roomSwitch: 1 }, { roomTemp: 24 }, { systemMode: 2 }, { systemMode: 100 }]) {
+      await expect(requestWrite('unified-ctrls-send', [A12], { body: encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, ...c }) }), JSON.stringify(c)).rejects.toMatchObject({ kind: 'write_blocked' })
+    }
+    expect(be.calls).toHaveLength(0)
     expect(be.callsTo(R203)).toHaveLength(0)
   })
-  it('unified-ctrls-send 发送边界：取值不对、露点 / 湿度没带对应的控制类型、和房间设置混在一起、模式不属于同一套表单，都拒发', async () => {
+  it('unified-ctrls-send 发送边界（app_code 12 的项目）：取值不对、露点 / 湿度没带对应的控制类型、和房间设置混在一起、模式不属于这套表单，都拒发', async () => {
     const be = be203()
     for (const c of [
       { freshDehumidifierSwitch: 2 }, { controlType: 2 }, { controlType: 1, dewPoint: 12.5 }, { controlType: 1, dewPoint: 18.5 }, { controlType: 1, dewPoint: 15.2 }, { controlType: 0, humiditySet: 39 }, { controlType: 0, humiditySet: 61 }, { controlType: 0, humiditySet: 50.5 },
@@ -104,7 +120,7 @@ describe('203：新风 4 个字段（#5–#8）每次都显式 -1', () => {
       // 旧前端的 body：4 个都没带，解出来全是 0（露点 0、湿度 0 不在范围里）
       { freshDehumidifierSwitch: undefined, controlType: undefined, dewPoint: undefined, humiditySet: undefined },
     ]) {
-      await expect(requestWrite('unified-ctrls-send', [P1], { body: encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, ...c }) }), JSON.stringify(c)).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/未下发$/) })
+      await expect(requestWrite('unified-ctrls-send', [A12], { body: encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, ...c }) }), JSON.stringify(c)).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/未下发$/) })
     }
     expect(be.calls).toHaveLength(0)
   })
