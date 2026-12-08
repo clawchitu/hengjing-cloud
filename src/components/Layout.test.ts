@@ -144,7 +144,7 @@ describe('app_code 8 直接打开 /fresh-air', () => {
 })
 
 describe('占位页', () => {
-  it.each([['/alarms', '故障报警'], ['/logs', '操作日志'], ['/project-alarms', '故障报警']])('%s：标题「%s」、面包屑当前页一致，除组织数据外不发任何请求', async (path, title) => {
+  it.each([['/alarms', '故障报警'], ['/project-alarms', '故障报警']])('%s：标题「%s」、面包屑当前页一致，除组织数据外不发任何请求', async (path, title) => {
     const be = backend()
     await open(P1, path)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title)
@@ -176,7 +176,11 @@ describe('项目离线', () => {
   })
   it('主菜单的故障报警、操作日志不受当前项目离线影响', async () => {
     backend()
+    await open(POFF, '/alarms')
+    expect(document.querySelector('.placeholder')!.textContent).toBe('故障报警功能开发中')
+    cleanup()
     await open(POFF, '/logs')
-    expect(document.querySelector('.placeholder')!.textContent).toBe('操作日志功能开发中')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('操作日志')
+    expect(screen.queryByText('项目离线，暂无数据')).toBeNull()
   })
 })

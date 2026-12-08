@@ -1,7 +1,119 @@
-// 主菜单「操作日志」（plan-v2 N4）。占位页，页面内容由后续 PR 替换。
-import { faClockRotateLeft } from '@fortawesome/free-solid-svg-icons'
-import { PagePlaceholder } from '../components/PagePlaceholder'
+// 主菜单「操作日志」（plan-v2 N4，界面按 docs/plan-v2-界面设计.md 第 4 节）。
+// 只有列表和分页，不做筛选（负责人 12/8）；数据范围由后端按当前账号决定。服务端分页，每页 20 条，按后端返回的顺序显示。
+import { useEffect, useMemo, useState } from 'react'
+import { faClockRotateLeft, faLock, faRotateRight, faSpinner, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
+import { Icon, Pager } from '../components/legacy'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { useProjects } from '../data/org/hooks'
+import { LOGS_FORBIDDEN_TEXT, useOperateLogs } from '../features/logs/hooks'
+import { LOG_FOLD_AT, LOG_PAGE_SIZE, LOGS_TEXT, type LogItem, type LogResult, type LogRow } from '../features/logs/model'
+
+const RESULT: Record<LogResult, { variant: 'green' | 'red' | 'gray'; label: string }> = {
+  ok: { variant: 'green', label: '成功' },
+  fail: { variant: 'red', label: '失败' },
+  unknown: { variant: 'gray', label: '未知' },
+}
+/** 一条记录里的各个操作：内容和结果两列同一个网格，长文字换行后结果仍和它那一条的第一行对齐 */
+function Items({ items }: { items: LogItem[] }) {
+  const [open, setOpen] = useState(false)
+  if (!items.length) return <span className="faint">—</span>
+  const shown = open ? items : items.slice(0, LOG_FOLD_AT)
+  const hidden = items.slice(shown.length)
+  const hiddenFails = hidden.filter((i) => i.result === 'fail').length
+  return (
+    <div className="logs-items">
+      {shown.map((it, i) => (
+        // 同一条记录里的操作没有自己的 id，顺序不变，用序号
+        <ItemRow key={i} it={it} />
+      ))}
+      {hidden.length > 0 && (
+        <div className="logs-more"><Button variant="link" onClick={() => setOpen(true)}>展开其余 {hidden.length} 条{hiddenFails > 0 && `（含 ${hiddenFails} 条失败）`}</Button></div>
+      )}
+    </div>
+  )
+}
+function ItemRow({ it }: { it: LogItem }) {
+  const r = RESULT[it.result]
+  return (
+    <>
+      <div>
+        {it.text || <span className="faint">—</span>}
+        {it.result === 'fail' && <span className="reason">{it.failReason || LOGS_TEXT.noReason}</span>}
+      </div>
+      <div><Badge variant={r.variant}>{r.label}</Badge></div>
+    </>
+  )
+}
 
 export default function Logs() {
-  return <PagePlaceholder title="操作日志" sub="当前账号可见范围内的操作记录" icon={faClockRotateLeft} />
+  const [page, setPage] = useState(1)
+  const logs = useOperateLogs(page)
+  const projects = useProjects()
+  const byId = useMemo(() => new Map(projects.data.map((p) => [p.id, p])), [projects.data])
+  const total = logs.data?.total ?? 0
+  const pages = Math.max(1, Math.ceil(total / LOG_PAGE_SIZE))
+  // 翻到某一页后数据变少、这一页已经不存在：退回最后一页
+  const settled = logs.status === 'success' && logs.current
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- 页码要跟着服务端的总数收回来，只在总数变少时发生
+  useEffect(() => { if (settled && page > pages) setPage(pages) }, [settled, page, pages])
+
+  const head = (sub: string, action = true) => (
+    <div className="page-head">
+      <div><h1>操作日志</h1><div className="sub">{sub}</div></div>
+      {action && <div className="actions"><Button onClick={logs.refetch} disabled={logs.fetching}><Icon icon={faRotateRight} spin={logs.fetching} />刷新</Button></div>}
+    </div>
+  )
+  const box = (icon: typeof faLock, title: string, note: string, opts: { alert?: boolean; retry?: boolean } = {}) => (
+    <Card><div className="empty-fav" role={opts.alert ? 'alert' : 'status'}><Icon icon={icon} spin={icon === faSpinner} /><b>{title}</b>{note && <small>{note}</small>}
+      {opts.retry && <Button variant="link" onClick={logs.refetch}>重试</Button>}</div></Card>
+  )
+
+  if (logs.status === 'forbidden') return <div className="page">{head('当前账号可见范围内的操作记录', false)}{box(faLock, LOGS_FORBIDDEN_TEXT, '如需使用，请联系管理员开通')}</div>
+  if (logs.status === 'loading') return <div className="page">{head(LOGS_TEXT.loading, false)}{box(faSpinner, LOGS_TEXT.loading, '')}</div>
+  if (logs.status === 'error') return <div className="page">{head(LOGS_TEXT.failed)}{box(faTriangleExclamation, LOGS_TEXT.failed, logs.errorText || LOGS_TEXT.retryNote, { alert: true, retry: true })}</div>
+
+  const rows = logs.data?.rows ?? []
+  if (!rows.length && logs.current && page <= pages) return <div className="page">{head(`共 ${total} 条`)}{box(faClockRotateLeft, LOGS_TEXT.empty, LOGS_TEXT.emptyNote)}</div>
+
+  // 翻页中（还在显示上一页）：表格调淡、分页禁用，不换成转圈
+  const turning = !logs.current
+  const from = total ? (page - 1) * LOG_PAGE_SIZE + 1 : 0
+  const to = Math.min(page * LOG_PAGE_SIZE, total)
+  return (
+    <div className="page">
+      {head(`共 ${total} 条`)}
+      <Card pad={false} style={{ overflow: 'hidden' }}>
+        <Table className={`logs-table${turning ? ' dim' : ''}`} aria-busy={turning}>
+          <colgroup><col style={{ width: 186 }} /><col style={{ width: 118 }} /><col style={{ width: 220 }} /><col /></colgroup>
+          <TableHeader><TableRow>
+            <TableHead>操作时间</TableHead><TableHead>操作人</TableHead><TableHead>对应项目</TableHead>
+            <TableHead><div className="logs-items"><span>操作内容</span><span>返回结果</span></div></TableHead>
+          </TableRow></TableHeader>
+          <TableBody>
+            {rows.map((r) => <Row key={r.id} r={r} project={byId.get(r.projectId)} />)}
+          </TableBody>
+        </Table>
+        <Pager total={total} page={page} size={LOG_PAGE_SIZE} onPage={setPage} disabled={turning}
+          label={<>共 <b className="num" style={{ color: 'var(--text-2)' }}>{total}</b> 条，显示 <span className="num">{turning ? '…' : `${from}-${to}`}</span></>} />
+      </Card>
+    </div>
+  )
+}
+
+function Row({ r, project }: { r: LogRow; project: { name: string; code: string } | undefined }) {
+  return (
+    <TableRow className={r.hasFail ? 'has-fail' : undefined}>
+      <TableCell className="num">{r.time ?? <span className="faint">—</span>}</TableCell>
+      <TableCell><div className="logs-ellipsis" title={r.userName || undefined}>{r.userName || <span className="faint">—</span>}</div></TableCell>
+      <TableCell className="logs-project">
+        {project
+          ? <><b className="logs-ellipsis" title={project.name}>{project.name}</b><small className="num faint">{project.code}</small></>
+          : <b className="faint">{LOGS_TEXT.unknownProject}</b>}
+      </TableCell>
+      <TableCell><Items items={r.items} /></TableCell>
+    </TableRow>
+  )
 }

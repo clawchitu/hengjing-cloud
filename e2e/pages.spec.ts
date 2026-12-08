@@ -9,6 +9,21 @@ test('login', async ({ page }) => {
   await shot(page, 'login', { h1: false })
 })
 
+// 操作日志（H3）：第 1 页（含失败记录、未知结果、未知项目、长内容、折叠）、展开后、最后一页
+test('logs', async ({ page, login }) => {
+  await login('dealer')
+  await page.goto('/logs')
+  await page.clock.runFor(500)
+  await expect(page.locator('.logs-table tbody tr')).toHaveCount(20)
+  await shot(page, 'dealer-logs')
+  await page.getByRole('button', { name: /展开其余/ }).click()
+  await shot(page, 'dealer-logs-expanded')
+  await page.locator('.pager button', { hasText: /^3$/ }).click()
+  await page.clock.runFor(500)
+  await expect(page.locator('.logs-table tbody tr')).toHaveCount(7)
+  await shot(page, 'dealer-logs-last-page')
+})
+
 // 修改密码页和顶栏用户菜单（H2）
 test('password', async ({ page, login }) => {
   await login('dealer')
@@ -93,7 +108,9 @@ for (const how of ['点击', '键盘'] as const) {
       await expect(page.locator('.main h1')).toHaveText(label)
       await expect(page.locator('.crumbs .cur')).toHaveText(label)
       await expect(link).toHaveClass(/active/)
-      await expect(page.locator('.main .placeholder')).toContainText('功能开发中')
+      // 操作日志已经是正式页面，另外两个还是占位页
+      if (path === '/logs') await expect(page.locator('.main .logs-table')).toBeVisible()
+      else await expect(page.locator('.main .placeholder')).toContainText('功能开发中')
     })
   }
 }
