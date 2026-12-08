@@ -233,7 +233,7 @@ describe('202 读数', () => {
     expect(b.callsTo(R210)).toHaveLength(0)
   })
 
-  it('滤网：告警开关关着（默认）不显示「请尽快更换」；打开后按比例显示', async () => {
+  it('滤网：告警开关关着（默认）不显示「请尽快更换」；打开后 0% 显示「请尽快更换」', async () => {
     backend({ [R202]: () => body202([UNIT({ filterLifeP: 0, filterLife: 3 })]) }, { projects: [P1] })
     await signIn('u', 'pw', true)
     mount(P1.id)
@@ -242,6 +242,61 @@ describe('202 读数', () => {
     setConfig({ apiBase: '/api', dataSource: 'real', features: { freshAirFilterWarn: true } })
     mount(P1.id)
     await waitFor(() => expect(screen.getByTestId('filter-text').textContent).toBe('滤网寿命不足，请尽快更换（剩余 3 天）'))
+  })
+
+  /** 页面上滤网的三处：环（文字、弧长、颜色）、实时卡片的进度条、设备汇总表最后一格（文字、进度条、颜色类） */
+  const filterShown = () => {
+    const ring = document.querySelector('svg[viewBox="0 0 132 132"]') as SVGElement
+    const arc = ring.querySelectorAll('circle')[1] as SVGCircleElement | undefined
+    const card = screen.getByTestId('filter-text').parentElement as HTMLElement
+    const summary = screen.getByText('设备汇总').closest('[data-slot=card]') as HTMLElement
+    const cell = [...within(summary).getAllByRole('row')[1].querySelectorAll('td')].at(-1) as HTMLElement
+    return {
+      ringText: ring.querySelector('text')!.textContent,
+      // 弧长占整圈的比例（stroke-dasharray 的第一个数 ÷ 周长），保留 4 位
+      arc: arc ? Math.round((Number(arc.getAttribute('stroke-dasharray')!.split(' ')[0]) / (2 * Math.PI * 52)) * 1e4) / 1e4 : null,
+      ringColor: arc?.getAttribute('stroke') ?? null,
+      text: screen.getByTestId('filter-text').textContent,
+      cardBar: (card.querySelector('.bar i') as HTMLElement).style.width,
+      cellText: cell.textContent,
+      cellBar: (cell.querySelector('.bar i') as HTMLElement).style.width,
+      cellCls: cell.querySelector('span')!.className.replace('num', '').trim(),
+    }
+  }
+  const NEUTRAL = '#10b981'
+  async function showFilter(filterLifeP: number, warn: boolean) {
+    cleanup(); __resetFreshAirForTests()
+    setConfig({ apiBase: '/api', dataSource: 'real', features: { freshAirFilterWarn: warn } })
+    backend({ [R202]: () => body202([UNIT({ filterLifeP, filterLife: 97 })]) }, { projects: [P1] })
+    await signIn('u', 'pw', true)
+    mount(P1.id)
+    await screen.findByTestId('filter-text')
+    return filterShown()
+  }
+
+  it('后端 12/8：filter_life_p = 97 → 环、进度条、设备汇总表都是 97%（不乘 100、不除 100）', async () => {
+    expect(await showFilter(97, false)).toEqual({ ringText: '97%', arc: 0.97, ringColor: NEUTRAL, text: '剩余 97 天', cardBar: '97%', cellText: '97%', cellBar: '97%', cellCls: '' })
+    expect(await showFilter(100, false)).toMatchObject({ ringText: '100%', arc: 1, cardBar: '100%', cellText: '100%', cellBar: '100%' })
+  })
+
+  it('还按旧口径传 1 的屏：显示 1%；告警开关关着（默认）不标红、不催换', async () => {
+    expect(await showFilter(1, false)).toEqual({ ringText: '1%', arc: 0.01, ringColor: NEUTRAL, text: '剩余 97 天', cardBar: '1%', cellText: '1%', cellBar: '1%', cellCls: '' })
+  })
+
+  it('超出 0–100（101、65536）：环和汇总表显示「--」，不画弧，进度条宽 0', async () => {
+    for (const v of [101, 65536]) expect(await showFilter(v, true), String(v)).toEqual({ ringText: '--', arc: null, ringColor: null, text: '剩余 97 天', cardBar: '0%', cellText: '--', cellBar: '0%', cellCls: '' })
+  })
+
+  it('告警开关打开：低于 15 红、低于 50 橙、50 及以上正常（阈值按百分比）', async () => {
+    expect(await showFilter(14, true)).toMatchObject({ ringText: '14%', ringColor: '#f43f5e', text: '滤网寿命不足，请尽快更换（剩余 97 天）', cellText: '14%', cellCls: 'red' })
+    expect(await showFilter(15, true)).toMatchObject({ ringText: '15%', ringColor: '#f59e0b', text: '滤网已使用过半（剩余 97 天）', cellCls: 'orange' })
+    expect(await showFilter(49, true)).toMatchObject({ ringText: '49%', ringColor: '#f59e0b', text: '滤网已使用过半（剩余 97 天）', cellCls: 'orange' })
+    expect(await showFilter(50, true)).toMatchObject({ ringText: '50%', ringColor: NEUTRAL, text: '状态良好（剩余 97 天）', cellCls: '' })
+    expect(await showFilter(97, true)).toMatchObject({ ringText: '97%', ringColor: NEUTRAL, text: '状态良好（剩余 97 天）', cellCls: '' })
+  })
+
+  it('告警开关关着：再低也是中性色，只写剩余天数', async () => {
+    for (const v of [0, 14, 49]) expect(await showFilter(v, false), String(v)).toMatchObject({ ringText: `${v}%`, ringColor: NEUTRAL, text: '剩余 97 天', cellText: `${v}%`, cellCls: '' })
   })
 })
 

@@ -9,7 +9,7 @@
 // - 运行设置（改动 13）只在 app_code 12 显示；210 读到 -1 的项不能设置；control_type = -1 时控制类型、露点、湿度不能设置，
 //   风速、开关照常；-100 / 65536 显示 --；0 是有效值；
 // - 202 里未连接的设备不显示读数（不把旧值当当前值），也不读 210；
-// - 滤网：filter_life 是天数，filter_life_p 是比例（显示乘 100）；告警颜色和「请尽快更换」受 features.freshAirFilterWarn 控制（默认关）。
+// - 滤网：filter_life 是天数，filter_life_p 是 0–100 的百分比整数（后端 12/8 改，直接显示）；告警颜色和「请尽快更换」受 features.freshAirFilterWarn 控制（默认关）。
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { faFan, faPaperPlane, faRotate, faFilter, faLock, faGears, faPowerOff, faBuilding, faPlugCircleXmark, faTriangleExclamation, faCircleInfo, faTemperatureLow, faDroplet, faSignal, type IconDefinition } from '@fortawesome/free-solid-svg-icons'
 import { Icon } from '../components/legacy'
@@ -86,7 +86,7 @@ function Ring({ pct, color }: { pct: number | null; color: string }) {
   )
 }
 
-/** 滤网：颜色和提示只在 freshAirFilterWarn 打开时按比例给出；关着时一律中性色、只写剩余天数 */
+/** 滤网：颜色和提示只在 freshAirFilterWarn 打开时按百分比给出；关着时一律中性色、只写剩余天数 */
 function filterLook(u: UnitView): { color: string; bar: string | undefined; text: string; cls: string } {
   const { level, days } = u.filter
   const left = days === null ? '剩余天数暂无数据' : `剩余 ${days} 天`

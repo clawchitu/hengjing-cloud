@@ -47,7 +47,7 @@ function parseIcp(layers: Input[]): Readonly<IcpConfig> {
 export interface Features {
   /** 'off'：新风运行设置面板只读（写防护照常生效，这个开关只管界面） */
   freshAirWrite: 'on' | 'off'
-  /** 滤网寿命的红、橙色和「请尽快更换」提示（阈值按 filter_life_p 的比例算，见 src/features/freshAir/filter.ts） */
+  /** 滤网寿命的红、橙色和「请尽快更换」提示（阈值按 filter_life_p 的百分比算：低于 15 红、低于 50 橙，见 src/features/freshAir/filter.ts） */
   freshAirFilterWarn: boolean
   /**
    * 200 里的房间开关是否可信（后端 11/25 答复第 1 条：控制屏曾没上报房间状态，读到的是默认值 0；11/25 10:17 复核已真实上报，默认改为 true）。
@@ -62,7 +62,8 @@ export interface Features {
 
 export const FEATURE_DEFAULTS: Readonly<Features> = Object.freeze({
   freshAirWrite: 'on',
-  // 后端 11/25 答复字段没反，但 proto 里 filter_life_p 是 int32（按比例只能是 0 或 1），确认前告警保持关，避免 0.72 截成 0 误报
+  // 后端 12/8 把 filter_life_p 改成 0–100 的百分比整数。告警仍保持关：还没更新的屏仍传 1，按新口径是 1%，打开会标红催换滤网。
+  // 打开的顺序见 docs/使用说明-规则草稿-chitu.md 4.2
   freshAirFilterWarn: false,
   roomSwitchReported: true,
   weatherNowFallback: true,
