@@ -143,21 +143,18 @@ describe('app_code 8 直接打开 /fresh-air', () => {
   })
 })
 
-describe('占位页', () => {
-  it.each([['/alarms', '故障报警'], ['/project-alarms', '故障报警']])('%s：标题「%s」、面包屑当前页一致，除组织数据外不发任何请求', async (path, title) => {
+describe('新页面', () => {
+  it.each([['/alarms', '故障报警'], ['/project-alarms', '故障报警']])('%s：标题「%s」、面包屑当前页一致；没有权限不发报警请求', async (path, title) => {
     const be = backend()
     await open(P1, path)
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(title)
     expect(document.querySelector('.crumbs .cur')!.textContent).toBe(title)
-    expect(document.querySelector('.placeholder')!.textContent).toBe(`${title}功能开发中`)
-    const paths = [...new Set(be.calls.map((c) => new URL(c.url, 'http://x').pathname.replace(/^\/api/, '')))]
-    expect(paths.filter((p) => !['/auth/login', '/me', '/ctrl/projects', '/integrated-projects', '/distributors', '/apps', '/integrated-projects/stat', '/projects/frequent'].includes(p))).toEqual([])
+    expect(be.callsTo('/device-alarms')).toHaveLength(0)
   })
-  it('主菜单的两页不带项目面包屑；项目内故障报警带项目名', async () => {
+  it('项目内故障报警的面包屑带项目名', async () => {
     backend()
     await open(P1, '/project-alarms')
     expect(document.querySelector('.crumbs')!.textContent).toContain('测试项目0829')
-    expect(document.querySelector('.page-head .sub')!.textContent).toBe('测试项目0829 · 当前项目未结束的故障')
   })
 })
 
@@ -165,7 +162,7 @@ describe('项目离线', () => {
   it('项目内「故障报警」离线时照常显示（例外）', async () => {
     backend()
     await open(POFF, '/project-alarms')
-    expect(document.querySelector('.placeholder')!.textContent).toBe('故障报警功能开发中')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('故障报警')
     expect(screen.queryByText('项目离线，暂无数据')).toBeNull()
   })
   it.each(['/sensors', '/thermostat', '/fresh-air', '/connections'])('%s 离线时仍是离线空态，页面不挂载', async (path) => {
@@ -177,7 +174,8 @@ describe('项目离线', () => {
   it('主菜单的故障报警、操作日志不受当前项目离线影响', async () => {
     backend()
     await open(POFF, '/alarms')
-    expect(document.querySelector('.placeholder')!.textContent).toBe('故障报警功能开发中')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('故障报警')
+    expect(screen.queryByText('项目离线，暂无数据')).toBeNull()
     cleanup()
     await open(POFF, '/logs')
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('操作日志')

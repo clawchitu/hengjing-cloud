@@ -453,3 +453,19 @@ tr.cur-row .bico { background: #cffafe; color: var(--primary); }
 .logs-more { grid-column: 1 / -1; }
 /* 操作内容原样显示：保留后端给的空格和换行，过长照常换行 */
 .logs-text { white-space: pre-wrap; }
+
+/* 故障报警两页 */
+.list-state { border: 0; padding: 60px 0; }
+.empty-fav.good svg { color: var(--green); }
+.list-paging { opacity: .6; }
+.list-table { table-layout: fixed; }
+.list-table td { vertical-align: baseline; }
+.list-table .c-name { width: 180px; }
+.list-table .c-code { width: 110px; }
+.list-table .c-device { width: 180px; }
+.list-table .c-time { width: 170px; }
+.list-table .c-text { white-space: normal; overflow-wrap: anywhere; }
+.clip { display: block; overflow: hidden; text-overflow: ellipsis; }
+.row-alert > td:first-child { box-shadow: inset 3px 0 0 var(--red-2); }
+@media (max-width: 1400px) { .list-table .c-name, .list-table .c-device { width: 150px; } }
+.nav-badge { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--red-2); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; }
