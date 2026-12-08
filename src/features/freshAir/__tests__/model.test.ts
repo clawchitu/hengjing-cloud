@@ -13,13 +13,15 @@ const d210 = (b64: string) => decodeReply(pb.RunningCtrlGetReplySchema, b64) as 
 const enc202 = (data: object[]) => d202(encodeMessage(pb.FreshDehumidifierGetReplySchema, { data }))
 
 describe('202 真实回包解码 → UnitView', () => {
-  it('260911001：设备 id 取自 202，缺省 0 是有效读数，滤网按天数和比例', () => {
+  it('260911001：设备 id 取自 202，缺省 0 是有效读数，滤网按天数和百分比', () => {
+    // 这份回包是 11/25 抓的，那时屏按 0–1 的比例传，filter_life_p = 1；按 12/8 的新口径（百分比整数）读出来就是 1%
+
     const [u, ...rest] = toUnitViews(d202(R202_260911001))
     expect(rest).toEqual([])
     expect(u).toMatchObject({
       key: String(ID_260911001), deviceId: ID_260911001, name: '',
       supplyTemp: 0, returnTemp: 0, windLevel: 0, fanSpeed: 0, compressorStatus: 0, compressorFreq: 20,
-      filter: { days: 100, ratio: 1, percent: 100 }, filterRunning: 0, runningMode: '制热', runningTime: 0, on: false, connected: true,
+      filter: { days: 100, percent: 1 }, filterRunning: 0, runningMode: '制热', runningTime: 0, on: false, connected: true,
     })
   })
   it('240829001：另一台设备 id，running_time 1', () => {
@@ -27,7 +29,7 @@ describe('202 真实回包解码 → UnitView', () => {
   })
   it('65536、-100 → null；running_mode 空串；is_connected 缺省为未连接', () => {
     const [u] = toUnitViews(enc202([{ id: 7, supplyTemp: 65536, returnTemp: -100, dehumidifierFreq: 65536, filterLife: -100, filterLifeP: 65536, switch: 1 }]))
-    expect(u).toMatchObject({ supplyTemp: null, returnTemp: null, compressorFreq: null, filter: { days: null, ratio: null }, runningMode: '', on: true, connected: false })
+    expect(u).toMatchObject({ supplyTemp: null, returnTemp: null, compressorFreq: null, filter: { days: null, percent: null }, runningMode: '', on: true, connected: false })
     // 开关：0 / 缺省是关，-100 等无效读数是 null（不能当成关）
     expect(toUnitViews(enc202([{ id: 8, switch: 0 }, { id: 9 }, { id: 10, switch: -100 }, { id: 12, switch: 2 }])).map((x) => x.on)).toEqual([false, false, null, null])
   })

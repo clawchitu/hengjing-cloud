@@ -7,7 +7,7 @@
 //   控制类型、露点设定、湿度设定三项不能设置（与 src/api/writeLockVerify.ts 的 settable204 一致），风速、开关照常
 //   （后端答复第 5 条、plan 2.3；S10a 时「整个写入口禁用」的临时口径已撤掉）。control_type 是无效读数（-100、65536、枚举外）时
 //   同样把露点、湿度连带禁用（不知道哪一个设定在生效），风速、开关照常；
-// - 滤网两个字段的口径只在 ./filter.ts 的 filterOf 里定（filter_life 天数，filter_life_p 0–1 比例）；
+// - 滤网两个字段的口径只在 ./filter.ts 的 filterOf 里定（filter_life 天数，filter_life_p 0–100 的百分比整数）；
 // - 设备 id 只从 202 取。202 里 id 不是正整数、或同一 id 出现多次的条目，deviceId 记为 null（不能拿去读 210）。
 // 这一段没有写函数，也不组装 204。
 import type { CtrlReply } from '@/api/ctrl'
