@@ -8,8 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useProjects } from '../data/org/hooks'
-import { LOGS_FORBIDDEN_TEXT, useOperateLogs } from '../features/logs/hooks'
-import { LOG_FOLD_AT, LOG_PAGE_SIZE, LOGS_TEXT, type LogItem, type LogResult, type LogRow } from '../features/logs/model'
+import { LOGS_FORBIDDEN_TEXT, useOperateLogs } from '../features/operateLogs/hooks'
+import { LOG_FOLD_AT, LOG_PAGE_SIZE, LOGS_TEXT, type LogItem, type LogResult, type LogRow } from '../features/operateLogs/model'
 
 const RESULT: Record<LogResult, { variant: 'green' | 'red' | 'gray'; label: string }> = {
   ok: { variant: 'green', label: '成功' },

@@ -17,9 +17,9 @@ import { OrgGate } from '../app/OrgGate'
 import Layout from '../components/Layout'
 import { __resetCurrentForTests } from '../data/org/current'
 import { __resetSessionViewForTests } from '../data/session'
-import { LOGS_FORBIDDEN_TEXT } from '../features/logs/hooks'
-import { LOGS_TEXT } from '../features/logs/model'
-import { OPERATE_LOGS_PATH, OPERATE_LOGS_ROUTE } from '../features/logs/source'
+import { LOGS_FORBIDDEN_TEXT } from '../features/operateLogs/hooks'
+import { LOGS_TEXT } from '../features/operateLogs/model'
+import { OPERATE_LOGS_PATH, OPERATE_LOGS_ROUTE } from '../features/operateLogs/source'
 import Logs from './Logs'
 
 beforeAll(() => {

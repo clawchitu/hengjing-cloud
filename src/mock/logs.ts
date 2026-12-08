@@ -1,6 +1,6 @@
 // 演示数据：操作日志（只在演示数据模式用，交付包不含）。形状与真实接口 /ctrl/operate-logs 一致：
 // 时间是秒级字符串、total 是字符串、值为 0 的字段省略（有的操作没有 result、控制屏上操作的没有 user_name）。
-import type { RawOperateContent, RawOperateLog, RawOperateLogs } from '@/features/logs/model'
+import type { RawOperateContent, RawOperateLog, RawOperateLogs } from '@/features/operateLogs/model'
 
 const BASE = Date.parse('2026-01-15T09:40:00+08:00') / 1000
 const ok = (content: string): RawOperateContent => ({ device_id: '1514027092', device_name: '控制屏', content, result: 1 })

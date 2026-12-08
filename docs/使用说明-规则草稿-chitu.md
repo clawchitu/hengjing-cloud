@@ -342,7 +342,7 @@
 
 **【内部】**
 - 接口 `POST /v1/ctrl/operate-logs`，请求体只有 `page_options { page, limit: 20 }`，不带筛选参数；回包 `{ entities, total }`，`total` 是字符串。只读查询，不经 `guard.ts`；`e2e-live` 只读白名单已加
-- 代码 `src/pages/Logs.tsx`、`src/features/logs/{model,source,hooks}.ts`，演示数据 `src/mock/logs.ts`
+- 代码 `src/pages/Logs.tsx`、`src/features/operateLogs/{model,source,hooks}.ts`，演示数据 `src/mock/logs.ts`
 - 12/8 实测（测试环境）：时间在 `operate_time`（秒，字符串），按后端返回的顺序显示，前端不重排；记录里没有 `user_name`（控制屏操作）、有的操作项没有 `result`（后端省略值为 0 的字段）、没看到 `fail_reason` 和 `value`。没有 `result` 或不是 1、2 的一律显示「未知」
 - 操作内容直接用 `content[].content`，不拼设备名、不拼设定值（需求文档原话）
 - 项目名称用 `/ctrl/projects` 的项目列表按 `project_id` 对；对不上显示「未知项目」，不显示内部 id
