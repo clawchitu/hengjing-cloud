@@ -296,7 +296,7 @@ export function buildRoomTemperatureSet(equipmentId: number, changes: Changes<20
 /**
  * 203 统一控制：没改的开关、温度为 -1，没改的运行模式为 0（OPERATION_MODE_NONE，见 MODE_UNCHANGED）。
  * 新风的 4 个字段（#5–#8，独立空气系统 app_code 12 的表单才有）没改的同样是底板的 -1。取值规则见 values.ts 的 checkUnifiedValues：
- * 批量下发在 sendUnifiedCtrls 里按目标项目的应用类型查一次，发送边界（guard.ts）不管应用类型再查一次
+ * 批量下发在 sendUnifiedCtrls 里按目标项目的应用类型查一次，发送边界（guard.ts）从项目对象上读应用类型再查一次
  */
 export function buildUnifiedCtrlSet(changes: Changes<203, never> = {}): WriteQuery<203> {
   return assemble(203, { ...changes })

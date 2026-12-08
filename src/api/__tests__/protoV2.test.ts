@@ -139,7 +139,9 @@ describe('203：新风 4 个字段（#5–#8）每次都显式 -1', () => {
       for (const [no, v] of fields) no <= 6 ? b.tag(no, WireType.Varint).int32(v) : b.tag(no, WireType.Bit32).float(v)
       return base64Encode(b.finish())
     }
-    for (const fs of [[[6, -1], [7, -1], [8, -1]], [[5, -1], [7, -1], [8, -1]], [[5, 1], [7, -1], [8, -1]], [[6, 1], [7, -1], [8, -1]], [[5, -1], [5, 0], [6, -1], [7, -1], [8, -1]], [[5, -1], [6, -1], [8, -1]], [[5, -1], [6, -1], [7, -1]]] as Array<Array<[number, number]>>) {
+    // 重复的字段（后一个会覆盖前一个）：不发
+    await expect(requestWrite('unified-ctrls-send', [A12], { body: w([[5, -1], [5, 0], [6, -1], [7, -1], [8, -1]]) })).rejects.toMatchObject({ kind: 'write_blocked', message: expect.stringMatching(/无法按 proto 解码/) })
+    for (const fs of [[[6, -1], [7, -1], [8, -1]], [[5, -1], [7, -1], [8, -1]], [[5, 1], [7, -1], [8, -1]], [[6, 1], [7, -1], [8, -1]], [[5, -1], [6, -1], [8, -1]], [[5, -1], [6, -1], [7, -1]]] as Array<Array<[number, number]>>) {
       await expect(requestWrite('unified-ctrls-send', [A12], { body: w(fs) }), JSON.stringify(fs)).rejects.toMatchObject(miss)
       await expect(requestWrite('unified-ctrls-send', [P1], { body: w(fs) }), JSON.stringify(fs)).rejects.toMatchObject({ kind: 'write_blocked' })
     }
@@ -150,6 +152,39 @@ describe('203：新风 4 个字段（#5–#8）每次都显式 -1', () => {
     await requestWrite('unified-ctrls-send', [A12], { body: encodeMessage(pb.UnifiedCtrlSetQuerySchema, { ...none, freshDehumidifierSwitch: 0, controlType: 0 }) })
     expect(be.callsTo(BATCH)).toHaveLength(3)
     expect(be.callsTo(BATCH).map((c) => decodeReply(pb.UnifiedCtrlSetQuerySchema, (c.body as { body: string }).body)).slice(1)).toEqual([expect.objectContaining({ freshDehumidifierSwitch: 0, controlType: 0 }), expect.objectContaining({ freshDehumidifierSwitch: 0, controlType: 0 })])
+  })
+  it('发送边界逐字段核对线上类型、未知字段、分组：线上类型不对的字段本地能解出值、规范的解码器会当成没带，一律不发（第 2 轮评审）', async () => {
+    const be = be203()
+    const blocked = { kind: 'write_blocked', message: expect.stringMatching(/无法按 proto 解码/) }
+    const hex = (h: string) => base64Encode(Uint8Array.from(h.split(' ').map((x) => parseInt(x, 16))))
+    const M1 = 'ff ff ff ff ff ff ff ff ff 01'   // varint -1
+    const F1 = '00 00 80 bf'                     // float -1
+    const head = `08 01 18 ${M1} 25 ${F1}`       // #1 = 1、#3 = -1、#4 = -1
+    const tail = `3d ${F1} 45 ${F1}`             // #7 = -1、#8 = -1
+    const bodies: Array<[string, string]> = [
+      // 评审给的两个复现
+      ['Codex：#5、#6 用长度分隔写（2a 00、32 00）', 'CAEY////////////ASUAAIC/PQAAgL9FAACAvyoAMgA='],
+      ['Codex：顶层 end-group', 'CAEY////////////ASUAAIC/PQAAgL9FAACAvywAMAA='],
+      ['Opus：#5 用 fixed64 写', hex(`08 ${M1} 18 ${M1} 25 ${F1} 29 ff ff ff ff 0f 7a 01 00 30 ${M1} ${tail}`)],
+      ['#6 用 fixed64 写', hex(`${head} 28 ${M1} 31 ff ff ff ff 0f 7a 01 00 ${tail}`)],
+      ['#5 用 fixed32 写', hex(`${head} 2d 00 00 00 00 30 ${M1} ${tail}`)],
+      ['#7 用 varint 写', hex(`${head} 28 ${M1} 30 ${M1} 38 01 45 ${F1}`)],
+      ['#1 用 fixed64 写', hex(`09 ff ff ff ff 0f 7a 01 00 18 ${M1} 25 ${F1} 28 ${M1} 30 ${M1} ${tail}`)],
+      ['#5 用 start-group 写', hex(`${head} 2b 2c 30 ${M1} ${tail}`)],
+      ['多一个 proto 里没有的字段 #15', hex(`${head} 28 ${M1} 30 ${M1} ${tail} 78 01`)],
+      ['截断', hex(`${head} 28 ${M1} 30 ${M1} 3d 00 00`)],
+      ['末尾多一个线上类型不对的 #1', hex(`${head} 28 ${M1} 30 ${M1} ${tail} 0a 7f`)],
+    ]
+    for (const [name, body] of bodies) {
+      expect(base64Encode(base64Decode(body)), name).toBe(body)
+      await expect(requestWrite('unified-ctrls-send', [A12], { body }), name).rejects.toMatchObject(blocked)
+      await expect(requestWrite('unified-ctrls-send', [P1], { body }), name).rejects.toMatchObject(blocked)
+      await expect(requestWrite('ctrl-203', [P1], { body }), name).rejects.toMatchObject(blocked)
+    }
+    expect(be.calls).toHaveLength(0)
+    // 同样的字段按正确的线上类型写、顺序打乱：能发
+    await requestWrite('unified-ctrls-send', [A12], { body: hex(`${tail} 30 ${M1} 28 ${M1} ${head}`) })
+    expect(be.callsTo(BATCH)).toHaveLength(1)
   })
   it('单项目 203 的发送边界按通用表单查：供热 9、加湿 11 不发（没有界面用它，第 1 轮评审建议）', async () => {
     const be = be203()
