@@ -261,20 +261,15 @@ describe('读取（ctrl 200）', () => {
     expect(be.callsTo('/ctrl/room-temperature-data-get')).toHaveLength(0)
   })
 
-  it('app_code 8 按 12 处理（后端 11/26）：显示「该项目无房间温控面板」，不读 ctrl 200、不发 201；不提新风运行设置（只有 12 有）', async () => {
+  it('app_code 8 按 1 处理（后端 12/8，推翻 11/26「8 按 12」）：照常显示温控面板、读 ctrl 200', async () => {
     const be = backend()
     await open(P8)
-    await screen.findByText('该项目无房间温控面板')
-    await flush(50)
-    expect(be.callsTo('/ctrl/room-temperature-data-get')).toHaveLength(0)
-    expect(be.callsTo('/ctrl/room-temperature-set')).toHaveLength(0)
-    const ph = document.querySelector('.placeholder')!.textContent!
-    expect(ph).toContain('不包含房间温控面板')
-    expect(ph).not.toMatch(/运行设置|新风单机版/)
-    expect(screen.queryByRole('button', { name: '下发' })).toBeNull()
+    await screen.findByText('客厅', { selector: '.room-name' })
+    expect(screen.queryByText('该项目无房间温控面板')).toBeNull()
+    expect(be.callsTo('/ctrl/room-temperature-data-get').length).toBeGreaterThan(0)
   })
 
-  it('app_code 4 等其他类型照常显示温控面板、读 ctrl 200（只有 8、12 无面板，负责人 11/26 08:47）', async () => {
+  it('app_code 4 等其他类型照常显示温控面板、读 ctrl 200（只有 12 无面板，负责人 11/26 08:47）', async () => {
     const be = backend()
     await open(P4)
     await screen.findByText('客厅', { selector: '.room-name' })

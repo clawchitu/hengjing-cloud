@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 统一控制页面（S12b）：真实数据形状 + 假后端。覆盖 app_code 8/12 禁用温度、「保持不变」时温度区真正禁用（键盘也改不了）、
+// 统一控制页面（S12b）：真实数据形状 + 假后端。覆盖 app_code 12 禁用温度（8 按 1，后端 12/8）、「保持不变」时温度区真正禁用（键盘也改不了）、
 // 离线不能下发、温度范围与步长、二次确认 → 成功 / 失败 / 未变化 / 结果未知 / 无法核对、失败不重试、下发前后各读一次。
 // 只用假后端（fetch 被替换），不连任何真实服务，不调真实写接口。
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -205,7 +205,18 @@ describe('温度区', () => {
     expect(screen.getByTestId('temp-box').hasAttribute('disabled')).toBe(false)
   })
 
-  it.each([['独立空气系统', '12'], ['空气单机', '8']])('app_code（%s，%s）：温度设定禁用，键盘也改不了；房间开关仍可用', async (group) => {
+  it('app_code 8（空气单机）按 1 处理（后端 12/8）：温度设定可用，没有「不支持温度设定」提示', async () => {
+    backend()
+    await mount()
+    await click(keep())
+    await pickGroup('空气单机')
+    expect(screen.queryByText(/该应用类型不支持温度设定/)).toBeNull()
+    expect(keep().hasAttribute('disabled')).toBe(false)
+    expect(screen.getByTestId('temp-box').hasAttribute('disabled')).toBe(false)
+    expect(screen.getByRole('button', { name: '全部开启' }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it.each([['独立空气系统', '12']])('app_code（%s，%s）：温度设定禁用，键盘也改不了；房间开关仍可用', async (group) => {
     backend()
     await mount()
     await click(keep()) // 先在通用版里打开，再切组：组的 app_code 决定
@@ -314,8 +325,18 @@ describe('温度黑名单：只禁 8、12 和缺失，其他类型按 1 处理�
   })
 })
 
-describe('app_code 8 按 12 处理（后端 11/26 08:34）', () => {
-  it.each([['空气单机', '空气单机测试'], ['独立空气系统', '独立空气系统测试']])('组「%s」：勾选项目「%s」后温度禁用、提示「该应用类型不支持温度设定」；房间开关、运行模式仍可用', async (group, name) => {
+describe('app_code 12 禁用温度；8 按 1 处理（后端 12/8，推翻 11/26「8 按 12」）', () => {
+  it('组「空气单机」：勾选项目「空气单机测试」后温度可设，没有「不支持温度设定」提示', async () => {
+    backend({ '/ctrl/room-temperature-data-get': () => json({ body: '' }) })
+    await mount()
+    await pickGroup('空气单机')
+    await click(screen.getByText('空气单机测试'))
+    expect(screen.getByText('空气单机测试').closest('.pick')!.className).toContain('on')
+    expect(screen.queryByText(/该应用类型不支持温度设定/)).toBeNull()
+    expect(keep().hasAttribute('disabled')).toBe(false)
+  })
+
+  it.each([['独立空气系统', '独立空气系统测试']])('组「%s」：勾选项目「%s」后温度禁用、提示「该应用类型不支持温度设定」；房间开关、运行模式仍可用', async (group, name) => {
     backend({ '/ctrl/room-temperature-data-get': () => json({ body: '' }) })
     await mount()
     await pickGroup(group)

@@ -213,7 +213,7 @@ describe('控制器：离线与复核', () => {
 
   it.each([
     ['离线', (c: UnifiedContext) => ({ ...c, online: false }), [TEXT.offline]],
-    ['app_code 变成 8', (c: UnifiedContext) => ({ ...c, appCode: 8 }), [TEXT.tempDisabledByApp]],
+    ['app_code 变成 12', (c: UnifiedContext) => ({ ...c, appCode: 12 }), [TEXT.tempDisabledByApp]],
     ['切换了项目', (c: UnifiedContext) => ({ ...c, projectId: 'other-project-000000' }), [TEXT.projectChanged]],
     ['项目 code 变了', (c: UnifiedContext) => ({ ...c, projectCode: '260911001' }), [TEXT.projectChanged]],
     ['项目没了', () => null, [TEXT.projectChanged]],

@@ -43,7 +43,7 @@ for (const [id, tag] of STATES) {
 
 test('已移除的旧路径回到首页', async ({ page, login }) => {
   await login('dealer')
-  for (const dead of ['alarms', 'meters', 'realtime', 'params']) {
+  for (const dead of ['alarm-center', 'meters', 'realtime', 'params']) {
     await page.goto(`/${dead}`)
     await page.clock.runFor(500)
     await expect(page).toHaveURL(/\/home$/)

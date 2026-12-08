@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useSt
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   faCloudSun, faLayerGroup, faSliders, faLeaf, faTemperatureHalf, faFan, faSitemap, faRightFromBracket,
-  faChevronRight, faMagnifyingGlass, faHouse, faPlugCircleXmark,
+  faChevronRight, faMagnifyingGlass, faHouse, faPlugCircleXmark, faTriangleExclamation, faClipboardList, faBell,
 } from '@fortawesome/free-solid-svg-icons'
 import { Avatar, Icon, LogoMark } from './legacy'
 import { SiteFooter } from './Icp'
@@ -17,7 +17,7 @@ import { useApp } from '../app/store'
 import { useCancelConfirmOnLeave, useConfirm } from '../app/feedback'
 import { useIsFetching } from '@tanstack/react-query'
 import { seqNames } from '@/lib/seqNames'
-import { orgKeys, projectsInGroup, useOrgScope, whenProjectSet } from '../data/org'
+import { orgKeys, projectsInGroup, useCapabilities, useOrgScope, whenProjectSet, type Capabilities } from '../data/org'
 import type { Project } from '../api'
 import { OFFLINE_RECHECK_MS } from '../data/connections'
 import { Button } from '@/components/ui/button'
@@ -27,14 +27,29 @@ export const NAV_MAIN = [
   { to: '/home', label: '欢迎首页', icon: faCloudSun },
   { to: '/groups', label: '集成项目', icon: faLayerGroup },
   { to: '/control', label: '统一控制', icon: faSliders },
+  { to: '/alarms', label: '故障报警', icon: faTriangleExclamation },
+  { to: '/logs', label: '操作日志', icon: faClipboardList },
 ]
-export const NAV_PROJECT = [
+export interface ProjectNavItem {
+  to: string
+  label: string
+  icon: typeof faLeaf
+  /** 这个应用类型没有这一页时返回 false：菜单不显示，直接打开地址显示「没有这一页」空态（口径在 data/org/capabilities.ts） */
+  has?: (caps: Capabilities) => boolean
+  /** 项目离线时也能看（数据来自后端库，不经过控制屏）：不换成离线空态 */
+  offlineOk?: boolean
+}
+export const NAV_PROJECT: readonly ProjectNavItem[] = [
   { to: '/sensors', label: '室内空气传感器', icon: faLeaf },
   { to: '/thermostat', label: '房间温控面板', icon: faTemperatureHalf },
-  { to: '/fresh-air', label: '新风除湿机', icon: faFan },
+  // app_code 8 没有新风机菜单（后端 12/8）
+  { to: '/fresh-air', label: '新风除湿机', icon: faFan, has: (c) => c.freshAirPage },
   { to: '/connections', label: '设备连接状态', icon: faSitemap },
+  { to: '/project-alarms', label: '故障报警', icon: faBell, offlineOk: true },
 ]
 const ALL = [...NAV_MAIN, ...NAV_PROJECT]
+/** 项目数据菜单里当前项目能看到的项（按应用类型隐藏） */
+export const projectNavFor = (caps: Capabilities) => NAV_PROJECT.filter((n) => !n.has || n.has(caps))
 
 /** 项目搜索: only single projects inside the user's visible 集成项目; picking one makes it the 当前项目 */
 function ProjectSearch() {
@@ -221,16 +236,35 @@ function OfflinePage({ p, title, onLeave }: { p: Project; title: string; onLeave
   )
 }
 
+/** 当前项目的应用类型没有这一页（例如 app_code 8 没有新风除湿机）：不挂载页面、不发请求 */
+function NoSuchPage({ p, title }: { p: Project; title: string }) {
+  return (
+    <div className="page">
+      <div className="page-head"><div><h1>{title}</h1><div className="sub">{p.name}</div></div></div>
+      <Card className="placeholder" role="status">
+        <div className="ph-ico"><Icon icon={faFan} /></div>
+        <h3>该应用类型没有{title}</h3>
+        <p>「{p.name}」的应用类型不包含{title}，请从左侧菜单选择其他页面。</p>
+      </Card>
+    </div>
+  )
+}
+
 export default function Layout() {
   const { logout, project, user } = useApp()
   const confirm = useConfirm()
   const loc = useLocation()
   const nav = useNavigate()
   const cur = ALL.find((n) => loc.pathname.startsWith(n.to))
-  const isProjectPage = NAV_PROJECT.some((n) => n.to === cur?.to)
-  const offline = isProjectPage && !project.online
+  const projectNav = NAV_PROJECT.find((n) => n.to === cur?.to)
+  const isProjectPage = !!projectNav
+  const caps = useCapabilities(project)
+  // 项目内故障报警等标了 offlineOk 的页面离线时照常显示
+  const offline = isProjectPage && !project.online && !projectNav.offlineOk
   // 没有可见项目（真实接口账号下无项目）时 project 是 id 为空的占位：不算离线，设备页显示空态、不挂载（下面先于 offline 判断）
   const noProject = !project.id
+  // 应用类型没有这一页（先于离线判断：8 的项目离线时也说「没有这一页」，而不是让人等它上线）
+  const noSuchPage = !noProject && !!projectNav?.has && !projectNav.has(caps)
 
   useEffect(() => { window.scrollTo(0, 0) }, [loc.pathname])
   // 同一项目由离线变为在线（看 project.online，不看路由），且焦点原本在即将卸载的离线空态里（如刚点的「重新获取在线状态」）：
@@ -276,7 +310,7 @@ export default function Layout() {
           </div>
           <ProjectSwitch />
           <div className="sb-label">项目数据</div>
-          {NAV_PROJECT.map((n) => (
+          {projectNavFor(caps).map((n) => (
             <NavLink key={n.to} to={n.to} className="nav-item"><Icon className="ico" icon={n.icon} />{n.label}</NavLink>
           ))}
         </div>
@@ -310,6 +344,8 @@ export default function Layout() {
         </header>
         {isProjectPage && noProject ? (
           <div className="page"><div className="empty-fav" role="status"><b>暂无可用项目</b><small>当前账号下没有可查看的项目，请到「集成项目」确认，或联系管理员</small></div></div>
+        ) : noSuchPage ? (
+          <NoSuchPage p={project} title={cur?.label ?? ''} />
         ) : offline ? (
           <OfflinePage p={project} title={cur?.label ?? ''} onLeave={noteOfflineLeave} />
         ) : <Fragment key={project.id}><Outlet /></Fragment>}

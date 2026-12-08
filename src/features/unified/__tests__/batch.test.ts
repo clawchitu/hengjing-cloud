@@ -97,7 +97,12 @@ describe('prepare：任一项目校验不过就整体不下发', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it.each([12, 8])('app_code %i：温度设定被拒，房间开关可以', (code) => {
+  it('app_code 8 按 1（后端 12/8）：温度设定可以进确认', () => {
+    const { batch } = setup([P('a', '1', { programCode: 8 })])
+    expect(batch.prepare(['a'], { roomTemp: 25 }).phase).toBe('confirming')
+  })
+
+  it.each([12])('app_code %i：温度设定被拒，房间开关可以', (code) => {
     const { batch } = setup([P('a', '1', { programCode: code })])
     expect(batch.prepare(['a'], { roomTemp: 25 }).errors).toEqual(['该应用类型不支持温度设定'])
     expect(batch.prepare(['a'], { roomSwitch: 1 }).phase).toBe('confirming')

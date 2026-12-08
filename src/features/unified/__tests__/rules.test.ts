@@ -20,12 +20,15 @@ describe('常量', () => {
 })
 
 describe('app_code 规则', () => {
-  it.each([1, 4, 6, 7, 9, 11, 1000])('黑名单（负责人 11/26 08:47）：%s 和 1 一样可设温度', (code) => expect(tempAvailability(code)).toEqual({ enabled: true }))
-  it.each([12, 8])('%s 禁用温度', (code) => expect(tempAvailability(code)).toEqual({ enabled: false, reason: TEXT.tempDisabledByApp }))
+  it.each([1, 4, 6, 7, 8, 9, 11, 1000])('黑名单（负责人 11/26 08:47；8 按 1，后端 12/8）：%s 和 1 一样可设温度', (code) => expect(tempAvailability(code)).toEqual({ enabled: true }))
+  it.each([12])('%s 禁用温度', (code) => expect(tempAvailability(code)).toEqual({ enabled: false, reason: TEXT.tempDisabledByApp }))
   it.each([0, NaN, -1, 1.5, null, undefined])('缺失或无效（%s）按未知处理、禁用', (code) => {
     expect(tempAvailability(code as number)).toEqual({ enabled: false, reason: TEXT.tempDisabledUnknownApp })
   })
-  it.each([12, 8])('app %s：带温度的下发被拒，开关和模式照常可下发', (appCode) => {
+  it('app 8 按 1（后端 12/8）：温度、房间开关都可下发', () => {
+    expect(validateUnified({ roomTemp: 24, roomSwitch: 1 }, ctx({ appCode: 8 }))).toEqual({ ok: true, query: { systemSwitch: -1, systemMode: MODE_UNCHANGED, roomSwitch: 1, roomTemp: 24 } })
+  })
+  it.each([12])('app %s：带温度的下发被拒，开关和模式照常可下发', (appCode) => {
     expect(validateUnified({ roomTemp: 24 }, ctx({ appCode }))).toMatchObject({ ok: false, errors: [TEXT.tempDisabledByApp] })
     const v = validateUnified({ roomSwitch: 1, systemSwitch: 0, systemMode: Mode.OPERATION_MODE_AUTO }, ctx({ appCode }))
     expect(v).toEqual({ ok: true, query: { systemSwitch: 0, systemMode: 100, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH } })
