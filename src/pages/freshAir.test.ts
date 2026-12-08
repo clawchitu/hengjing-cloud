@@ -106,7 +106,7 @@ describe('实测回包', () => {
     await screen.findByText('实时数据', { exact: false })
     expect(screen.getAllByRole('tab')).toHaveLength(1)
     expect(screen.getByText('1 台新风除湿一体机', { exact: false })).toBeTruthy()
-    // 202 实测：running_mode 除湿、running_time 1、filter_life 100 天、filter_life_p 1（100%）
+    // 202 实测：running_mode 除湿、running_time 1、filter_life 100 天（filter_life_p 那时是 1，12/8 起屏改成传百分比整数）
     expect(screen.getAllByText('除湿').length).toBeGreaterThan(0)
     expect(screen.getByTestId('filter-text').textContent).toBe('剩余 100 天')
     expect(screen.queryByRole('region', { name: '运行设置' })).toBeNull()

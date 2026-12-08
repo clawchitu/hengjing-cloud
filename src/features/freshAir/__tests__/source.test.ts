@@ -88,7 +88,9 @@ describe('演示数据源（mock）', () => {
     expect(list.length).toBeGreaterThan(0)
     expect(list.map((u) => u.deviceId)).toEqual(list.map((_, i) => i + 1))
     for (const u of raw.data) expect(u.filterLifeP).toBeGreaterThanOrEqual(0)
-    for (const u of raw.data) expect(u.filterLifeP).toBeLessThanOrEqual(1)
+    for (const u of raw.data) expect(u.filterLifeP).toBeLessThanOrEqual(100)
+    // 演示数据直接传百分数（不是 0–1 的比例）
+    expect(raw.data.some((u) => u.filterLifeP > 1)).toBe(true)
     const s = await src.settings('PRJ-10241', 1)
     expect(s).toMatchObject({ kind: 'ok', view: { deviceId: 1 } })
     await expect(src.settings('PRJ-10241', list.length + 1)).rejects.toMatchObject({ kind: 'ctrl' })
@@ -96,6 +98,6 @@ describe('演示数据源（mock）', () => {
   })
   it('mock202 字段对应', () => {
     const f = { name: 'x', supplyTemp: 18, returnTemp: 25, fan: '高', rpm: 900, compressor: true, hz: 40, filterDays: 30, filter: 45, filterHours: 100, on: false } as Parameters<typeof mock202>[0][number]
-    expect(mock202([f]).data[0]).toMatchObject({ id: 1, windLevel: 3, windSpeed: 900, dehumidifierStatus: 1, dehumidifierFreq: 40, filterLife: 30, filterLifeP: 0.45, switch: 0, isConnected: true })
+    expect(mock202([f]).data[0]).toMatchObject({ id: 1, windLevel: 3, windSpeed: 900, dehumidifierStatus: 1, dehumidifierFreq: 40, filterLife: 30, filterLifeP: 45, switch: 0, isConnected: true })
   })
 })

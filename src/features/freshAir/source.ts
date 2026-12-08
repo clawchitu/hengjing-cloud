@@ -85,7 +85,7 @@ export function mock202(list: readonly api.FreshAir[]): Raw202 {
       dehumidifierStatus: f.compressor ? 1 : 0,
       dehumidifierFreq: f.hz,
       filterLife: f.filterDays,
-      filterLifeP: f.filter / 100,
+      filterLifeP: f.filter,
       filterRunning: f.filterHours,
       runningMode: f.on ? '运行' : '',
       runningTime: 0,
