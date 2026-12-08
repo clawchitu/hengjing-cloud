@@ -88,7 +88,7 @@ for (const role of ['dealer', 'admin'] as const) {
   })
 }
 
-// 12/8 返工 P2：三个新菜单入口在真实路由表里可用鼠标点、也可用键盘（聚焦后回车）进入，到达各自的占位页
+// 12/8 返工 P2：三个新菜单入口在真实路由表里可用鼠标点、也可用键盘（聚焦后回车）进入，到达各自的页面
 const NEW_ENTRIES: [string, string, string][] = [
   ['.nav-main ', '故障报警', '/alarms'],
   ['.nav-main ', '操作日志', '/logs'],
@@ -108,9 +108,8 @@ for (const how of ['点击', '键盘'] as const) {
       await expect(page.locator('.main h1')).toHaveText(label)
       await expect(page.locator('.crumbs .cur')).toHaveText(label)
       await expect(link).toHaveClass(/active/)
-      // 操作日志已经是正式页面，另外两个还是占位页
       if (path === '/logs') await expect(page.locator('.main .logs-table')).toBeVisible()
-      else await expect(page.locator('.main .placeholder')).toContainText('功能开发中')
+      else await expect(page.locator('.main .page')).toContainText(path === '/alarms' ? '暂无故障报警' : '当前没有未结束的故障')
     })
   }
 }

@@ -17,6 +17,8 @@ export const test = base.extend<{ login: (role: Role, project?: string) => Promi
         return s / 2 ** 32
       }
     })
+    // 演示数据默认没有报警：侧栏不出现角标，其他页面的截图不受影响；报警用例（alarms.spec.ts）自己改
+    await page.addInitScript("window.__HJC_MOCK_ALARMS__ = 'empty'")
     // 固定并暂停时钟：定时器、动画只在 settle() 里按固定步长推进
     await page.clock.install({ time: FIXED_NOW })
     await page.clock.pauseAt(FIXED_NOW)

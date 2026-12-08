@@ -6,6 +6,7 @@ import {
   faChevronRight, faMagnifyingGlass, faHouse, faPlugCircleXmark, faTriangleExclamation, faClockRotateLeft, faBell, faChevronDown, faKey,
 } from '@fortawesome/free-solid-svg-icons'
 import { Avatar, Icon, LogoMark } from './legacy'
+import { AlarmBadge } from './AlarmBadge'
 import { SiteFooter } from './Icp'
 import { Badge } from '@/components/ui/badge'
 import { InputGroup, InputGroupInput } from '@/components/ui/input'
@@ -350,13 +351,13 @@ export default function Layout() {
           <div className="sb-label">主菜单</div>
           <div className="nav-main">
             {NAV_MAIN.map((n) => (
-              <NavLink key={n.to} to={n.to} className="nav-item"><Icon className="ico" icon={n.icon} />{n.label}</NavLink>
+              <NavLink key={n.to} to={n.to} className="nav-item"><Icon className="ico" icon={n.icon} />{n.label}<AlarmBadge to={n.to} projectId={project.id} /></NavLink>
             ))}
           </div>
           <ProjectSwitch />
           <div className="sb-label">项目数据</div>
           {projectNavFor(caps).map((n) => (
-            <NavLink key={n.to} to={n.to} className="nav-item"><Icon className="ico" icon={n.icon} />{n.label}</NavLink>
+            <NavLink key={n.to} to={n.to} className="nav-item"><Icon className="ico" icon={n.icon} />{n.label}<AlarmBadge to={n.to} projectId={project.id} /></NavLink>
           ))}
         </div>
         <div className="sb-foot">
