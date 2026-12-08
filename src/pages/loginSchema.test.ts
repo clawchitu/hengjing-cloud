@@ -7,8 +7,8 @@ const msgs = (v: unknown) => {
 }
 
 describe('登录表单校验', () => {
-  it('默认值：空用户名、空密码，记住我默认勾选', () => {
-    expect(loginDefaults).toEqual({ account: '', password: '', remember: true })
+  it('默认值：空用户名、空密码，「记住密码」默认不勾', () => {
+    expect(loginDefaults).toEqual({ account: '', password: '', remember: false })
     expect(msgs(loginDefaults)).toEqual(['account:请输入用户名', 'password:请输入密码'])
   })
   it('用户名去掉首尾空白后为空也不通过', () => {

@@ -1,8 +1,9 @@
+import type React from 'react'
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   faCloudSun, faLayerGroup, faSliders, faLeaf, faTemperatureHalf, faFan, faSitemap, faRightFromBracket,
-  faChevronRight, faMagnifyingGlass, faHouse, faPlugCircleXmark, faTriangleExclamation, faClockRotateLeft, faBell,
+  faChevronRight, faMagnifyingGlass, faHouse, faPlugCircleXmark, faTriangleExclamation, faClockRotateLeft, faBell, faChevronDown, faKey,
 } from '@fortawesome/free-solid-svg-icons'
 import { Avatar, Icon, LogoMark } from './legacy'
 import { SiteFooter } from './Icp'
@@ -10,7 +11,7 @@ import { Badge } from '@/components/ui/badge'
 import { InputGroup, InputGroupInput } from '@/components/ui/input'
 import { Command, CommandEmpty, CommandItem, CommandList } from '@/components/ui/command'
 import { AfterRender, itemById } from '@/components/ui/command-sync'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { OrgHint, ProjectSwitch } from './ProjectSwitch'
 import { cn } from '@/lib/utils'
 import { useApp } from '../app/store'
@@ -47,7 +48,9 @@ export const NAV_PROJECT: readonly ProjectNavItem[] = [
   { to: '/project-alarms', label: '故障报警', icon: faBell, offlineOk: true },
   { to: '/connections', label: '设备连接状态', icon: faSitemap },
 ]
-const ALL = [...NAV_MAIN, ...NAV_PROJECT]
+/** 不进侧栏、但要有面包屑和标题的页面（入口在顶栏用户菜单） */
+export const NAV_EXTRA = [{ to: '/password', label: '修改密码' }]
+const ALL = [...NAV_MAIN, ...NAV_PROJECT, ...NAV_EXTRA]
 /** 项目数据菜单里当前项目能看到的项（按应用类型隐藏） */
 export const projectNavFor = (caps: Capabilities) => NAV_PROJECT.filter((n) => !n.has || n.has(caps))
 
@@ -236,6 +239,49 @@ function OfflinePage({ p, title, onLeave }: { p: Project; title: string; onLeave
   )
 }
 
+/**
+ * 顶栏右上角的用户菜单（界面设计 1.2）：头像 + 姓名整块是一个按钮，点开两项：修改密码、退出登录。
+ * 回车 / 空格打开，Esc 关闭并把焦点还给按钮（Radix Popover），上下键在两项之间移动。侧栏底部的「退出登录」保留。
+ */
+function UserMenu({ onLogout }: { onLogout: () => void }) {
+  const { user } = useApp()
+  const nav = useNavigate()
+  const [open, setOpen] = useState(false)
+  const menu = useRef<HTMLDivElement>(null)
+  const items = () => [...(menu.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+  const move = (e: React.KeyboardEvent) => {
+    const list = items()
+    const i = list.indexOf(document.activeElement as HTMLElement)
+    const to = e.key === 'ArrowDown' ? (i + 1) % list.length : e.key === 'ArrowUp' ? (i - 1 + list.length) % list.length : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : -1
+    if (to < 0) return
+    e.preventDefault()
+    list[to]?.focus()
+  }
+  const pick = (run: () => void) => { setOpen(false); run() }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className="user user-btn" aria-haspopup="menu" aria-expanded={open} aria-label={`用户菜单：${user.name}`}>
+          <Avatar />
+          <div className="who"><b>{user.name}</b><small>{user.org} · {user.roleLabel}</small></div>
+          <Icon className="user-caret" icon={faChevronDown} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="user-menu"
+        onOpenAutoFocus={(e) => { e.preventDefault(); items()[0]?.focus() }}
+      >
+        <div ref={menu} role="menu" aria-label="用户菜单" onKeyDown={move}>
+          <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(() => nav('/password'))}><Icon icon={faKey} />修改密码</button>
+          <div className="user-menu-sep" role="separator" />
+          <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(onLogout)}><Icon icon={faRightFromBracket} />退出登录</button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 /** 当前项目的应用类型没有这一页（例如 app_code 8 没有新风除湿机）：不挂载页面、不发请求 */
 function NoSuchPage({ p, title }: { p: Project; title: string }) {
   return (
@@ -247,7 +293,7 @@ function NoSuchPage({ p, title }: { p: Project; title: string }) {
 }
 
 export default function Layout() {
-  const { logout, project, user } = useApp()
+  const { logout, project } = useApp()
   const confirm = useConfirm()
   const loc = useLocation()
   const nav = useNavigate()
@@ -333,10 +379,7 @@ export default function Layout() {
             <span className="cur">{cur?.label ?? ''}</span>
           </div>
           <ProjectSearch />
-          <div className="user">
-            <Avatar />
-            <div className="who"><b>{user.name}</b><small>{user.org} · {user.roleLabel}</small></div>
-          </div>
+          <UserMenu onLogout={onLogout} />
         </header>
         {isProjectPage && noProject ? (
           <div className="page"><div className="empty-fav" role="status"><b>暂无可用项目</b><small>当前账号下没有可查看的项目，请到「集成项目」确认，或联系管理员</small></div></div>

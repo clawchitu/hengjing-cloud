@@ -9,6 +9,16 @@ test('login', async ({ page }) => {
   await shot(page, 'login', { h1: false })
 })
 
+// 修改密码页和顶栏用户菜单（H2）
+test('password', async ({ page, login }) => {
+  await login('dealer')
+  await page.goto('/password')
+  await shot(page, 'dealer-password')
+  await page.locator('.topbar .user-btn').click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  await shot(page, 'dealer-user-menu')
+})
+
 for (const role of ['dealer', 'admin'] as const) {
   test.describe(`${role} 主要页面`, () => {
     for (const p of PAGES) {

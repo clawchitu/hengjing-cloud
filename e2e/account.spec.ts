@@ -1,0 +1,126 @@
+// 记住密码、顶栏用户菜单、修改密码页（演示数据模式；不连真实后端，不截图。截图在 pages.spec.ts）
+import { expect, expectToast, test } from './fixtures'
+
+const PW = 'demo-pass-0001'
+const dump = () => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })
+
+test.describe('记住密码（演示模式只记账号名）', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/api/login', (r) => r.fulfill({ json: { ok: true, role: 'dealer', username: 'cosyhome' } }))
+  })
+
+  test('默认不勾；勾上登录后只记账号名，存储里没有密码', async ({ page }) => {
+    await page.goto('/login')
+    const box = page.getByRole('checkbox')
+    await expect(box).toHaveAttribute('aria-checked', 'false')
+    await expect(page.locator('#remember-hint')).toBeVisible()
+    await page.getByPlaceholder('请输入用户名').fill('cosyhome')
+    await page.getByPlaceholder('请输入密码').fill(PW)
+    await box.focus(); await page.keyboard.press('Space')
+    await expect(box).toHaveAttribute('aria-checked', 'true')
+    await page.getByRole('button', { name: '登 录' }).click()
+    await expect(page).toHaveURL(/\/home$/)
+    expect(await page.evaluate(() => localStorage.getItem('hjc-remember-account'))).toBe('cosyhome')
+    expect(await page.evaluate(dump)).not.toContain(PW)
+  })
+
+  test('记住过：账号预填、默认勾上、密码框为空；去掉勾立刻不记并给出说明', async ({ page }) => {
+    await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('hjc-remember-account', 'cosyhome'); sessionStorage.setItem('seeded', '1') } })
+    await page.goto('/login')
+    await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('cosyhome')
+    await expect(page.getByPlaceholder('请输入密码')).toHaveValue('')
+    const box = page.getByRole('checkbox')
+    await expect(box).toHaveAttribute('aria-checked', 'true')
+    await expect(page).toHaveURL(/\/login$/)
+    await box.click()
+    await expect(page.locator('#remember-hint')).toContainText('已不再记住')
+    expect(await page.evaluate(() => localStorage.getItem('hjc-remember-account'))).toBeNull()
+    await page.reload()
+    await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('')
+    await expect(page.getByRole('checkbox')).toHaveAttribute('aria-checked', 'false')
+  })
+})
+
+test.describe('顶栏用户菜单', () => {
+  test('键盘：回车打开，焦点在第一项，上下键移动，Esc 关闭并把焦点还给按钮；回车进修改密码页', async ({ page, login }) => {
+    await login('dealer')
+    await page.goto('/home')
+    const btn = page.locator('.topbar .user-btn')
+    await btn.focus()
+    await page.keyboard.press('Enter')
+    const items = page.getByRole('menuitem')
+    await expect(items).toHaveText(['修改密码', '退出登录'])
+    await expect(items.nth(0)).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(items.nth(1)).toBeFocused()
+    await page.keyboard.press('Escape')
+    await page.clock.runFor(300)
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await expect(btn).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(items.nth(0)).toBeFocused()
+    await page.keyboard.press('Enter')
+    await page.clock.runFor(500)
+    await expect(page).toHaveURL(/\/password$/)
+    await expect(page.locator('.main h1')).toHaveText('修改密码')
+    await expect(page.locator('.crumbs .cur')).toHaveText('修改密码')
+  })
+
+  test('鼠标：点「退出登录」先确认，确认后回登录页', async ({ page, login }) => {
+    await login('dealer')
+    await page.goto('/home')
+    await page.locator('.topbar .user-btn').click()
+    await page.getByRole('menuitem', { name: '退出登录' }).click()
+    await page.getByRole('button', { name: '退出', exact: true }).click()
+    await page.clock.runFor(500)
+    await expect(page).toHaveURL(/\/login$/)
+  })
+})
+
+test.describe('修改密码页（演示模式不发请求）', () => {
+  test('校验：空提交、两次不一致、新旧相同都在框下提示', async ({ page, login }) => {
+    await login('dealer')
+    await page.goto('/password')
+    await page.getByRole('button', { name: '确认修改' }).click()
+    await expect(page.getByText('请输入原密码')).toBeVisible()
+    await expect(page.getByText('请输入新密码', { exact: true })).toBeVisible()
+    await page.locator('input[name=oldPassword]').fill(PW)
+    await page.locator('input[name=newPassword]').fill(PW)
+    await page.locator('input[name=confirm]').fill(PW + 'x')
+    await page.getByRole('button', { name: '确认修改' }).click()
+    await expect(page.getByText('新密码不能与原密码相同')).toBeVisible()
+    await expect(page.getByText('两次输入的新密码不一致')).toBeVisible()
+    await expect(page).toHaveURL(/\/password$/)
+  })
+
+  test('成功：回登录页，账号预填、密码框空并聚焦、提示「密码已修改，请用新密码登录」；不发任何接口请求，存储里没有密码', async ({ page, login }) => {
+    const hits: string[] = []
+    page.on('request', (r) => { if (/change-password/.test(r.url())) hits.push(r.url()) })
+    await login('dealer')
+    await page.goto('/password')
+    await page.locator('input[name=oldPassword]').fill(PW)
+    await page.locator('input[name=newPassword]').fill(PW + '-new')
+    await page.locator('input[name=confirm]').fill(PW + '-new')
+    await page.getByRole('button', { name: '确认修改' }).click()
+    await page.clock.runFor(500)
+    await expect(page).toHaveURL(/\/login$/)
+    await expectToast(page, '密码已修改，请用新密码登录')
+    await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('cosyhome')
+    await expect(page.getByPlaceholder('请输入密码')).toHaveValue('')
+    await expect(page.getByPlaceholder('请输入密码')).toBeFocused()
+    expect(hits).toEqual([])
+    expect(await page.evaluate(dump)).not.toContain(PW)
+  })
+
+  test('取消：回到来之前的页面', async ({ page, login }) => {
+    await login('dealer')
+    await page.goto('/groups')
+    await page.locator('.topbar .user-btn').click()
+    await page.getByRole('menuitem', { name: '修改密码' }).click()
+    await page.clock.runFor(500)
+    await expect(page).toHaveURL(/\/password$/)
+    await page.getByRole('button', { name: '取消' }).click()
+    await page.clock.runFor(500)
+    await expect(page).toHaveURL(/\/groups$/)
+  })
+})

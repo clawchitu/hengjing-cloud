@@ -26,6 +26,7 @@ import Connections from './pages/Connections'
 import Alarms from './pages/Alarms'
 import Logs from './pages/Logs'
 import ProjectAlarms from './pages/ProjectAlarms'
+import Password from './pages/Password'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -40,6 +41,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/control" element={<Control />} />
             <Route path="/alarms" element={<Alarms />} />
             <Route path="/logs" element={<Logs />} />
+            <Route path="/password" element={<Password />} />
             <Route path="/sensors" element={<Sensors />} />
             <Route path="/thermostat" element={<Thermostat />} />
             <Route path="/fresh-air" element={<FreshAir />} />

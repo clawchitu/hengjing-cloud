@@ -1,4 +1,5 @@
 // 登录、当前用户、退出的接口函数。登录态（状态机、can()、主动续期）见 session.ts。
+import { ApiError, registerSecrets } from './errors'
 import { request } from './http'
 import { clearTokens, readTokens, tokensFromResponse, writeTokens } from './tokens'
 
@@ -71,4 +72,30 @@ export async function logout(opts: { skipInvalidate?: () => boolean } = {}) {
   try {
     await request('/auth/invalidate', { body: { user_id: uid }, accessToken: t.accessToken })
   } catch { /* 退出时忽略 */ }
+}
+
+// ---------------------------------------------------------------------------
+// 修改自己的密码（接口文档 v2 第 13 节）
+
+/** 正在提交的密码：登记到脱敏名单，报错文案、日志里出现原文会被换成 ***（errors.ts redact，8 位以上才替换） */
+let pendingPasswords: string[] = []
+registerSecrets(() => pendingPasswords)
+
+/**
+ * POST /me/change-password { old_password, new_password }。成功返回 200 {}。
+ * 12/8 实测（专用测试账号）：原密码不对 → 400 code 3「输入的旧密码错误」；新旧相同 → 400 code 3「新旧密码不可以相同」。
+ * **后端不拒绝空的新密码**（实测会把密码改成空，而登录不接受空密码，账号就登不上了），所以这里在发请求前拦住空值，
+ * 页面的表单校验之外再守一道。输入什么发什么，不去首尾空格。
+ * 不是设备下发，不经 guard.ts；e2e-live 的只读闸门按白名单放行，这条路由不在白名单里、会被拦（policy.test.ts 有用例）。
+ */
+export async function changeMyPassword(oldPassword: string, newPassword: string): Promise<void> {
+  if (typeof oldPassword !== 'string' || typeof newPassword !== 'string' || !oldPassword || !newPassword) throw new ApiError('bad_request', '密码不能为空')
+  if (oldPassword === newPassword) throw new ApiError('bad_request', '新密码不能与原密码相同')
+  const mine = [oldPassword, newPassword]
+  pendingPasswords = [...pendingPasswords, ...mine]
+  try {
+    await request('/me/change-password', { body: { old_password: oldPassword, new_password: newPassword } })
+  } finally {
+    pendingPasswords = pendingPasswords.filter((s) => !mine.includes(s))
+  }
 }

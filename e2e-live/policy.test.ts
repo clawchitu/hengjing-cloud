@@ -53,6 +53,14 @@ describe('H1 放行规则', () => {
     expect(decide('GET', api('/auth/login'), { allowLogin: true }).action).toBe('abort')
   })
 
+  it('修改密码（/me/change-password）一律 abort：只读测试里绝不能改共用账号的密码', () => {
+    for (const u of ['/me/change-password', '/v1/me/change-password', '/me/change-password/', '/ME/Change-Password', '/me/change-password?x=1']) {
+      for (const m of ['POST', 'GET', 'PUT']) expect(decide(m, api(u)).action, `${m} ${u}`).toBe('abort')
+      expect(decide('POST', api(u), { allowLogin: true }).action, u).toBe('abort')
+    }
+    expect(READ_ALLOW.some((e) => /password/i.test(e))).toBe(false)
+  })
+
   it('白名单内的读请求放行，方法或路径不完全一致就拦', () => {
     for (const e of READ_ALLOW) {
       const [m, p] = e.split(' ')

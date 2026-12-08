@@ -55,13 +55,22 @@ async function login(page: Page) {
 }
 
 test.describe('令牌存 sessionStorage（真实接口模式）', () => {
-  test('登录后令牌只在 sessionStorage；没有「记住我」', async ({ context, page }) => {
+  test('登录后令牌只在 sessionStorage；勾「记住密码」也一样，localStorage 里只多一个账号名', async ({ context, page }) => {
     await realMode(context)
     await page.goto('/login')
-    await expect(page.getByRole('checkbox', { name: '记住我' })).toHaveCount(0)
-    await login(page)
+    const cb = page.getByRole('checkbox', { name: '记住密码' })
+    await expect(cb).toHaveAttribute('aria-checked', 'false')
+    await cb.click()
+    await loginForm(page).fill('dealer')
+    await page.getByPlaceholder('请输入密码').fill('pw')
+    await page.getByRole('button', { name: '登 录' }).click()
+    await expectLoggedIn(page)
     expect(await tokenIn(page)).toMatchObject({ refreshToken: 'R1' })
     expect(await page.evaluate((k) => localStorage.getItem(k), TOKEN_KEY)).toBeNull()
+    const local = await page.evaluate(() => JSON.stringify({ ...localStorage }))
+    expect(local).not.toContain('R1')
+    expect(local).not.toContain('"pw"')
+    expect(await page.evaluate(() => localStorage.getItem('hjc-remember-account'))).not.toBeNull()
   })
 
   test('关浏览器模拟：清空 sessionStorage 后刷新 → 登录页', async ({ context, page }) => {
