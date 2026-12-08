@@ -277,11 +277,9 @@ function UserMenu({ onLogout }: { onLogout: () => void }) {
         onKeyDown={move}
         onOpenAutoFocus={(e) => { e.preventDefault(); items()[0]?.focus() }}
       >
-        <>
-          <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(() => nav('/password'))}><Icon icon={faKey} />修改密码</button>
-          <div className="user-menu-sep" role="separator" />
-          <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(onLogout)}><Icon icon={faRightFromBracket} />退出登录</button>
-        </>
+        <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(() => nav('/password'))}><Icon icon={faKey} />修改密码</button>
+        <div className="user-menu-sep" role="separator" />
+        <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(onLogout)}><Icon icon={faRightFromBracket} />退出登录</button>
       </PopoverContent>
     </Popover>
   )
