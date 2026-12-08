@@ -1,5 +1,6 @@
 // 200 的 set_temp / set_humi / wind_speed、210 的 dew_point / humidity_set 在线上是嵌套消息 SetData { value, min, max, … }
-// （12/8 新版 ctrlcb.proto）。这里只取 value；min / max / allow_auto 还没有用到。
+// （12/8 新版 ctrlcb.proto）。这里只取 value；
+// 200 set_temp 的 min / max 由 src/features/thermostat/model.ts 的 roomTempRange 取；allow_auto 不用。
 
 /**
  * SetData → 当前值：

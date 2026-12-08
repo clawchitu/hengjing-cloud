@@ -50,6 +50,16 @@ test.describe('温控面板：卡片内修改', () => {
     await expect(c.getByRole('switch', { name: '客厅 节能模式' })).toHaveAttribute('aria-checked', 'false')
   })
 
+  test('设定温度按房间自己的范围：书房 20–28，到 28 停；客厅 16–30', async ({ page }) => {
+    const c = card(page, '书房')
+    await expect(c.locator('.range-hint')).toHaveText('可设 20–28°C')
+    await expect(card(page, '客厅').locator('.range-hint')).toHaveText('可设 16–30°C')
+    const up = c.getByRole('button', { name: '书房 设定温度升高' })
+    for (let i = 0; i < 6; i++) await up.click() // 25.0 → 28.0
+    await expect(c.getByLabel('书房 设定温度', { exact: true })).toHaveText('28.0°C')
+    await expect(up).toBeDisabled()
+  })
+
   test('房间关闭（客卧）：设定温度与节能控件禁用', async ({ page }) => {
     const c = card(page, '客卧')
     await expect(c.getByRole('button', { name: '客卧 设定温度降低' })).toBeDisabled()

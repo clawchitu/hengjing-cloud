@@ -500,6 +500,91 @@ describe('修改设定温度与节能（ctrl 201）', () => {
   })
 })
 
+describe('设定温度按房间自己的范围（C5，200 set_temp 的 min / max）', () => {
+  const st = (value: number, min: number, max: number) => ({ value, min, max })
+  const hint = (name: string) => card(name).querySelector('.range-hint')!.textContent
+  const shown = () => within(card('客厅')).getByLabelText('客厅 设定温度').textContent
+
+  it('每个房间各按各的：20–28 的到 28 停，没给范围的照旧到 30；提示写具体范围，回退保留原提示', async () => {
+    rooms = [{ ...ROOM, setTemp: st(27.5, 20, 28) }, { ...ROOM, id: 9, name: '书房', setTemp: 28 }]
+    backend()
+    const c = await openRooms()
+    expect(hint('客厅')).toBe('可设 20–28°C')
+    expect(hint('书房')).toBe('设定范围以控制屏为准，超出范围的设定不会生效')
+    expect(btn(card('书房'), '书房 设定温度升高').disabled).toBe(false)
+    fireEvent.click(btn(c, '客厅 设定温度升高'))
+    expect(shown()).toBe('28.0°C')
+    expect(btn(card('客厅'), '客厅 设定温度升高').disabled).toBe(true)
+  })
+
+  it('确认后、发送前新读到范围变窄，目标已越界：不发 201，提示重新设置；草稿保留、下发禁用，调回范围内可以再发', async () => {
+    rooms = [{ ...ROOM, setTemp: st(25.5, 20, 28) }]
+    const be = backend({ '/ctrl/room-temperature-set': ok201 })
+    await draftAndSend() // 目标 26
+    rooms = [{ ...ROOM, setTemp: st(25.5, 20, 25) }]
+    await confirmOk()
+    await waitFor(() => expect(toasts()).toContain('客厅：目标温度 26.0°C 超出可设范围 20–25°C，请重新设置，本次未下发'))
+    expect(writes(be)).toHaveLength(0)
+    await waitFor(() => expect(hint('客厅')).toBe('可设 20–25°C'))
+    expect(shown()).toBe('26.0°C')
+    expect(btn(card('客厅'), '下发').disabled).toBe(true)
+    expect(card('客厅').querySelector('[data-block]')!.textContent).toContain('超出可设范围 20–25°C')
+    fireEvent.click(btn(card('客厅'), '客厅 设定温度降低'))
+    expect(shown()).toBe('25.0°C')
+    fireEvent.click(btn(card('客厅'), '下发'))
+    await confirmOk()
+    await waitFor(() => expect(writes(be)).toHaveLength(1))
+    expect(body201(writes(be)[0])).toMatchObject({ temperature: 25, eco: -1, switch: -1 })
+  })
+
+  it('确认后新读到范围变窄、控制屏把设定值也一起收了：同样提示超出范围、不发', async () => {
+    rooms = [{ ...ROOM, setTemp: st(25.5, 20, 28) }]
+    const be = backend({ '/ctrl/room-temperature-set': ok201 })
+    await draftAndSend()
+    rooms = [{ ...ROOM, setTemp: st(24, 20, 24) }]
+    await confirmOk()
+    await waitFor(() => expect(toasts()).toContain('超出可设范围 20–24°C，请重新设置'))
+    expect(writes(be)).toHaveLength(0)
+  })
+
+  it('确认后新读到范围变了、目标仍在范围内：照常下发', async () => {
+    rooms = [{ ...ROOM, setTemp: st(25.5, 20, 28) }]
+    const be = backend({ '/ctrl/room-temperature-set': ok201 })
+    await draftAndSend()
+    rooms = [{ ...ROOM, setTemp: st(25.5, 22, 26) }]
+    await confirmOk()
+    await waitFor(() => expect(writes(be)).toHaveLength(1))
+    expect(body201(writes(be)[0]).temperature).toBe(26)
+  })
+
+  it('面板当前值在范围外（30，范围 20–28）：照原值显示、没有草稿；调温度 + 禁用、− 一步到 28', async () => {
+    rooms = [{ ...ROOM, setTemp: st(30, 20, 28) }]
+    const be = backend()
+    const c = await openRooms()
+    expect(shown()).toBe('30.0°C')
+    expect(c.querySelector('.te-bar')).toBeNull()
+    expect(btn(c, '客厅 设定温度升高').disabled).toBe(true)
+    fireEvent.click(btn(c, '客厅 设定温度降低'))
+    expect(shown()).toBe('28.0°C')
+    expect(writes(be)).toHaveLength(0)
+  })
+
+  it.each([
+    ['节能', () => fireEvent.click(within(card('客厅')).getByRole('switch', { name: '客厅 节能模式' })), { eco: 1, switch: -1 }],
+    ['末端', () => fireEvent.click(btn(card('客厅'), '客厅 末端 地冷')), { eco: -1, switch: -1 }],
+    ['开关', () => fireEvent.click(within(card('客厅')).getByRole('switch', { name: '客厅 开关' })), { eco: -1, switch: 0 }],
+  ])('面板当前值在范围外：只改%s照常下发，温度 -1', async (what, edit, want) => {
+    rooms = [{ ...ROOM, setTemp: st(30, 20, 28) }]
+    const be = backend({ '/ctrl/room-temperature-set': ok201NoApply })
+    await openRooms()
+    edit()
+    if (what !== '开关') fireEvent.click(btn(card('客厅'), '下发'))
+    await confirmOk()
+    await waitFor(() => expect(writes(be)).toHaveLength(1))
+    expect(body201(writes(be)[0])).toMatchObject({ temperature: -1, ...want })
+  })
+})
+
 describe('确认：取消 / 离开 / 切项目 / 确认期间状态变化', () => {
   it('点「取消」：不下发，草稿保留', async () => {
     const be = backend({ '/ctrl/room-temperature-set': ok201 })

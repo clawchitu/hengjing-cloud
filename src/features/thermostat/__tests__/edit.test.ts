@@ -6,19 +6,19 @@ import { ApiError } from '@/api/errors'
 import * as pb from '@/api/gen/ctrl200_pb.js'
 import {
   buildRoomSet, buildRoomSwitch, canStep, endBlock, sameEnds, sameQuery, shownEnds, toggleEnd, describeChanges, describeResult, draftChanges, editBlock, editDraft, endModesFor, newDraft, reconcileDraft, STALE_TEXT,
-  resolveTempRange, stepTemp, switchBlock, tempBlock, type RoomDraft,
+  rangeHint, stepTemp, targetTempIssue, switchBlock, tempBlock, type RoomDraft,
 } from '../edit'
 import { classify } from '../writes'
-import type { RoomView } from '../model'
+import { roomTempRange, type RoomView } from '../model'
 
-const R = resolveTempRange(null)
+const R = roomTempRange(undefined)
 const OK = { online: true, fresh: true }
 const ENDS = [
   { optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 },
   { optionName: '顶辐射', type: 1, isSelected: true, isChange: true, switch: 0 },
 ]
 const room = (o: Partial<RoomView> = {}): RoomView => ({
-  key: '406658286', equipmentId: 406658286, name: '客厅', temp: 25.8, humidity: 51, dew: 14.9, setTemp: 25.5, windSpeed: 3, eco: 0,
+  key: '406658286', equipmentId: 406658286, name: '客厅', temp: 25.8, humidity: 51, dew: 14.9, setTemp: 25.5, tempRange: R, windSpeed: 3, eco: 0,
   on: true, switchKnown: true, mode: '制冷', endModes: [], wireEndModes: ENDS, connected: true, ...o,
 })
 const draft = (o: Partial<RoomDraft> = {}): RoomDraft => ({ key: '406658286', base: { setTemp: 25.5, eco: 0, ends: [true, true] }, ...o })
@@ -27,10 +27,6 @@ const wire = (q: object) => decodeReply(pb.RoomTemperatureSetQuerySchema, encode
 const q = (b: ReturnType<typeof buildRoomSet>) => { if (!b.ok) throw new Error(b.reason); return b.query }
 
 describe('设定温度范围与步长', () => {
-  it('默认 16–30℃、步长 0.5；后端给了范围以后按后端的', () => {
-    expect(R).toEqual({ min: 16, max: 30, step: 0.5 })
-    expect(resolveTempRange({ min: 18, max: 28, step: 1 })).toEqual({ min: 18, max: 28, step: 1 })
-  })
   it('每次 ±0.5；到 30 不能再加，到 16 不能再减', () => {
     expect(stepTemp(25.5, 1, R)).toBe(26)
     expect(stepTemp(25.5, -1, R)).toBe(25)
@@ -60,11 +56,54 @@ describe('设定温度范围与步长', () => {
   })
 })
 
+describe('按房间自己的范围（200 set_temp 的 min / max）', () => {
+  const R2028 = roomTempRange({ min: 20, max: 28 })
+  it('20–28：步进停在边界；28.5 / 19.5 不给 Query，28 / 20 可以', () => {
+    expect([stepTemp(27.5, 1, R2028), stepTemp(28, 1, R2028), stepTemp(20.5, -1, R2028), stepTemp(20, -1, R2028)]).toEqual([28, 28, 20, 20])
+    expect([canStep(28, 1, R2028), canStep(20, -1, R2028)]).toEqual([false, false])
+    const r = room({ tempRange: R2028 })
+    for (const t of [28.5, 19.5]) expect(buildRoomSet(r, draft({ temp: t }), OK)).toEqual({ ok: false, reason: `目标温度 ${t}°C 超出可设范围 20–28°C，请重新设置` })
+    for (const t of [28, 20]) expect(q(buildRoomSet(r, draft({ temp: t }), OK))).toMatchObject({ temperature: t })
+  })
+  it('min / max 不是 0.5 的整数倍（18.3–27.8）：从任何位置连点都只落在 18.5–27.5 的 0.5 整数倍上', () => {
+    const rg = roomTempRange({ min: 18.3, max: 27.8 })
+    for (const from of [10, 18.3, 22.2, 27.8, 35]) for (const dir of [1, -1] as const) {
+      let v = from
+      while (canStep(v, dir, rg)) {
+        v = stepTemp(v, dir, rg)
+        expect(v >= 18.5 && v <= 27.5 && Number.isInteger(v * 2)).toBe(true)
+        expect(targetTempIssue(v, rg)).toBeNull()
+      }
+    }
+    expect(targetTempIssue(18.3, rg)).not.toBeNull()
+  })
+  it('范围里没有 0.5 的整数倍（20.1–20.4）：两个方向都不能调，任何目标都不给 Query', () => {
+    const rg = roomTempRange({ min: 20.1, max: 20.4 })
+    for (const v of [15, 20.2, 25.5]) expect([canStep(v, 1, rg), canStep(v, -1, rg)]).toEqual([false, false])
+    for (const t of [16, 20, 20.5]) expect(buildRoomSet(room({ tempRange: rg }), draft({ temp: t }), OK).ok).toBe(false)
+  })
+  it('提示：给了范围写具体范围，回退时保留原提示', () => {
+    expect(rangeHint(R2028)).toBe('可设 20–28°C')
+    expect(rangeHint(roomTempRange({ min: 16, max: 30 }))).toBe('可设 16–30°C')
+    expect(rangeHint(roomTempRange({ min: 20.1, max: 20.9 }))).toBe('可设 20.5°C')
+    expect(rangeHint(roomTempRange({ min: 20.1, max: 20.4 }))).toBe('控制屏给的范围内没有可设的温度')
+    expect(rangeHint(R)).toBe('设定范围以控制屏为准，超出范围的设定不会生效')
+  })
+  it('面板当前值在范围外（30，范围 20–28）：只改节能、末端、开关照常组装，温度 -1；调温度只能进范围', () => {
+    const r = room({ setTemp: 30, tempRange: R2028 })
+    expect(q(buildRoomSet(r, editDraft(r, null, { eco: 1 }), OK))).toMatchObject({ temperature: -1, eco: 1 })
+    expect(q(buildRoomSet(r, editDraft(r, null, { ends: [true, false] }), OK))).toMatchObject({ temperature: -1, eco: -1 })
+    expect(q(buildRoomSwitch(r, false, OK))).toMatchObject({ temperature: -1, switch: 0 })
+    expect([canStep(30, 1, R2028), stepTemp(30, -1, R2028)]).toEqual([false, 28])
+    expect([canStep(17, -1, R2028), stepTemp(17, 1, R2028)]).toEqual([false, 20])
+  })
+})
+
 describe('不能设置的情况', () => {
   it('房间关闭：温度和节能不能设置（后端答复⑦）；开关仍可下发', () => {
     expect(editBlock(room({ on: false }), OK)).toMatch(/房间已关闭/)
     expect(switchBlock(room({ on: false }), OK)).toBeNull()
-    expect(buildRoomSet(room({ on: false }), draft({ temp: 24 }), OK, R)).toMatchObject({ ok: false, reason: expect.stringMatching(/房间已关闭/) })
+    expect(buildRoomSet(room({ on: false }), draft({ temp: 24 }), OK)).toMatchObject({ ok: false, reason: expect.stringMatching(/房间已关闭/) })
   })
   it('面板未连接、项目离线、最近一次读取失败：都不能设置，开关也不行', () => {
     expect(editBlock(room({ connected: false }), OK)).toMatch(/面板离线/)
@@ -77,22 +116,22 @@ describe('不能设置的情况', () => {
     const r = room({ wireEndModes: [] })
     expect(editBlock(r, OK)).toBeNull()
     expect(switchBlock(r, OK)).toBeNull()
-    expect(q(buildRoomSet(r, draft({ temp: 24 }), OK, R)).endModes).toEqual([])
+    expect(q(buildRoomSet(r, draft({ temp: 24 }), OK)).endModes).toEqual([])
     expect(q(buildRoomSwitch(r, false, OK)).endModes).toEqual([])
   })
   it('房间开关未上报（switchKnown = false）：读到 0 也不当作关着，温度、节能照常能改', () => {
     const r = room({ on: false, switchKnown: false })
     expect(editBlock(r, OK)).toBeNull()
-    expect(q(buildRoomSet(r, draft({ temp: 24 }), OK, R))).toMatchObject({ temperature: 24, switch: -1, endModes: [] })
+    expect(q(buildRoomSet(r, draft({ temp: 24 }), OK))).toMatchObject({ temperature: 24, switch: -1, endModes: [] })
     expect(reconcileDraft(draft({ temp: 24 }), r, OK).draft).not.toBeNull()
     // 其他前提照旧
     expect(editBlock({ ...r, connected: false }, OK)).toMatch(/面板离线/)
   })
   it('没有改动、草稿是别的房间的、温度不合法：不给 Query', () => {
-    expect(buildRoomSet(room(), draft({ temp: 25.5, eco: 0 }), OK, R)).toMatchObject({ ok: false, reason: '没有需要下发的修改' })
-    expect(buildRoomSet(room(), draft({ key: 'other', temp: 24 }), OK, R).ok).toBe(false)
-    expect(buildRoomSet(room(), null, OK, R).ok).toBe(false)
-    for (const t of [30.5, 15.5, 24.3]) expect(buildRoomSet(room(), draft({ temp: t }), OK, R).ok).toBe(false)
+    expect(buildRoomSet(room(), draft({ temp: 25.5, eco: 0 }), OK)).toMatchObject({ ok: false, reason: '没有需要下发的修改' })
+    expect(buildRoomSet(room(), draft({ key: 'other', temp: 24 }), OK).ok).toBe(false)
+    expect(buildRoomSet(room(), null, OK).ok).toBe(false)
+    for (const t of [30.5, 15.5, 24.3]) expect(buildRoomSet(room(), draft({ temp: t }), OK).ok).toBe(false)
   })
 })
 
@@ -101,7 +140,7 @@ describe('节能模式下温度由系统设定', () => {
     const r = room({ eco: 1 })
     expect(tempBlock(r, null)).toMatch(/节能模式下温度由系统设定/)
     expect(editDraft(r, null, { temp: 24 }).temp).toBeUndefined()
-    expect(buildRoomSet(r, draft({ base: { setTemp: 25.5, eco: 1 }, temp: 24 }), OK, R).ok).toBe(false)
+    expect(buildRoomSet(r, draft({ base: { setTemp: 25.5, eco: 1 }, temp: 24 }), OK).ok).toBe(false)
   })
   it('草稿开节能：去掉已改的温度，之后温度也不能改 → 同一次下发不会同时改温度和开节能', () => {
     const r = room()
@@ -110,14 +149,14 @@ describe('节能模式下温度由系统设定', () => {
     d = editDraft(r, d, { eco: 1 })
     expect(d.temp).toBeUndefined()
     expect(editDraft(r, d, { temp: 23 }).temp).toBeUndefined()
-    expect(q(buildRoomSet(r, d, OK, R))).toMatchObject({ temperature: -1, eco: 1 })
+    expect(q(buildRoomSet(r, d, OK))).toMatchObject({ temperature: -1, eco: 1 })
     // 即使草稿里硬塞了温度，组装也拒绝
-    expect(buildRoomSet(r, draft({ temp: 24, eco: 1 }), OK, R)).toMatchObject({ ok: false, reason: expect.stringMatching(/节能/) })
+    expect(buildRoomSet(r, draft({ temp: 24, eco: 1 }), OK)).toMatchObject({ ok: false, reason: expect.stringMatching(/节能/) })
   })
   it('节能 → 标准：只发 eco=0，温度 -1（用面板回读值）', () => {
     const r = room({ eco: 1 })
     const d = editDraft(r, null, { eco: 0 })
-    expect(q(buildRoomSet(r, d, OK, R))).toMatchObject({ temperature: -1, eco: 0 })
+    expect(q(buildRoomSet(r, d, OK))).toMatchObject({ temperature: -1, eco: 0 })
     expect(tempBlock(r, d)).toMatch(/节能/) // 面板还在节能，温度仍不能改
   })
 })
@@ -135,11 +174,11 @@ describe('草稿生命周期（回读后整理）', () => {
     const d = draft({ temp: 24 })
     const stale = { online: true, fresh: false }
     expect(reconcileDraft(d, room(), stale)).toEqual({ draft: d, conflict: [] })
-    expect(buildRoomSet(room(), d, stale, R)).toEqual({ ok: false, reason: STALE_TEXT })
+    expect(buildRoomSet(room(), d, stale)).toEqual({ ok: false, reason: STALE_TEXT })
     expect(reconcileDraft(d, room({ connected: false }), stale)).toMatchObject({ draft: null, cleared: 'blocked' })
     expect(reconcileDraft(d, room({ on: false }), stale)).toMatchObject({ draft: null, cleared: 'blocked' })
     expect(reconcileDraft(d, room(), OK)).toEqual({ draft: d, conflict: [] }) // 恢复后照常整理、可下发
-    expect(buildRoomSet(room(), d, OK, R).ok).toBe(true)
+    expect(buildRoomSet(room(), d, OK).ok).toBe(true)
   })
   it('回读值与草稿一致的项去掉，全一致则清除', () => {
     const d = draft({ temp: 24, eco: 1 })
@@ -150,7 +189,7 @@ describe('草稿生命周期（回读后整理）', () => {
     const d = draft({ temp: 24 })
     const r = room({ setTemp: 26 })
     expect(reconcileDraft(d, r, OK)).toMatchObject({ draft: d, conflict: ['temp'] })
-    expect(buildRoomSet(r, d, OK, R)).toMatchObject({ ok: false, reason: expect.stringMatching(/外部变化/) })
+    expect(buildRoomSet(r, d, OK)).toMatchObject({ ok: false, reason: expect.stringMatching(/外部变化/) })
     expect(reconcileDraft(draft({ eco: 1 }), room({ eco: 1, setTemp: 25.5 }), OK).cleared).toBe('applied')
   })
   it('没有变化时返回同一个草稿对象（不触发多余的状态更新）', () => {
@@ -164,21 +203,21 @@ describe('草稿生命周期（回读后整理）', () => {
 
 describe('201 Query：只发改了的标量，其余 -1；end_modes 没改传空列表，改了完整回传', () => {
   it('只改温度：末端没改，传空列表（不再原样回传读到的末端）', () => {
-    const x = q(buildRoomSet(room(), draft({ temp: 24.5 }), OK, R))
+    const x = q(buildRoomSet(room(), draft({ temp: 24.5 }), OK))
     const want = { equipmentId: 406658286, temperature: 24.5, humidity: -1, windSpeed: -1, eco: -1, switch: -1, endModes: [] }
     expect(x).toEqual(want)
     expect(wire(x)).toEqual(want)
   })
   it('只改节能（标准 → 节能、节能 → 标准；0 要真的发成 0，不是 -1）', () => {
-    expect(q(buildRoomSet(room({ eco: 0 }), draft({ eco: 1 }), OK, R))).toEqual({ equipmentId: 406658286, temperature: -1, humidity: -1, windSpeed: -1, eco: 1, switch: -1, endModes: [] })
-    const off = q(buildRoomSet(room({ eco: 1 }), draft({ base: { setTemp: 25.5, eco: 1 }, eco: 0 }), OK, R))
+    expect(q(buildRoomSet(room({ eco: 0 }), draft({ eco: 1 }), OK))).toEqual({ equipmentId: 406658286, temperature: -1, humidity: -1, windSpeed: -1, eco: 1, switch: -1, endModes: [] })
+    const off = q(buildRoomSet(room({ eco: 1 }), draft({ base: { setTemp: 25.5, eco: 1 }, eco: 0 }), OK))
     expect(wire(off)).toMatchObject({ temperature: -1, eco: 0, switch: -1, windSpeed: -1, humidity: -1 })
   })
   it('改了末端：该房间全部末端完整回传（有 3 个传 3 个），只换 is_selected；switch 只读，原样带回读到的值', () => {
     const three = [...ENDS, { optionName: '地冷', type: 3, isSelected: false, isChange: true, switch: 0 }]
     const r = room({ wireEndModes: three })
     const d = editDraft(r, null, { temp: 24, ends: [true, false, true] })
-    const x = q(buildRoomSet(r, d, OK, R))
+    const x = q(buildRoomSet(r, d, OK))
     expect(x.endModes).toEqual([
       { optionName: '风盘', type: 0, isSelected: true, isChange: true, switch: 1 },
       { optionName: '顶辐射', type: 1, isSelected: false, isChange: true, switch: 0 },
@@ -190,12 +229,12 @@ describe('201 Query：只发改了的标量，其余 -1；end_modes 没改传空
     expect(describeChanges(draftChanges(r, d))).toContain('末端选中 2 项 → 2 项')
     expect(describeChanges(draftChanges(r, d), ['风盘', '顶辐射', '地冷'])).toContain('参与运行的末端 风盘、顶辐射 → 风盘、地冷')
     // 只改末端：也走 201，标量全部 -1，末端完整回传
-    expect(q(buildRoomSet(r, editDraft(r, null, { ends: [true, false, true] }), OK, R))).toMatchObject({ temperature: -1, eco: -1, switch: -1, humidity: -1, windSpeed: -1, endModes: [{ isSelected: true }, { isSelected: false }, { isSelected: true }] })
+    expect(q(buildRoomSet(r, editDraft(r, null, { ends: [true, false, true] }), OK))).toMatchObject({ temperature: -1, eco: -1, switch: -1, humidity: -1, windSpeed: -1, endModes: [{ isSelected: true }, { isSelected: false }, { isSelected: true }] })
   })
   it('末端选择与读数相同算没改：空列表；末端和温度一起改：两样都带', () => {
     expect(endModesFor(room(), [true, true])).toEqual({ ok: true, endModes: [] })
     expect(endModesFor(room(), undefined)).toEqual({ ok: true, endModes: [] })
-    const x = q(buildRoomSet(room(), draft({ temp: 24, ends: [true, false] }), OK, R))
+    const x = q(buildRoomSet(room(), draft({ temp: 24, ends: [true, false] }), OK))
     expect(x).toMatchObject({ temperature: 24, endModes: [{ isSelected: true, switch: 1 }, { isSelected: false, switch: 0 }] })
   })
   it('末端不合法：一个都没选、取消了不允许关闭的末端（is_change = false）、数量和读数对不上 → 不下发', () => {
@@ -205,16 +244,16 @@ describe('201 Query：只发改了的标量，其余 -1；end_modes 没改传空
     const fixedOff = room({ wireEndModes: [{ optionName: '全空气', type: 4, isSelected: false, isChange: false, switch: 0 }, ENDS[0]] })
     expect(endModesFor(fixedOff, [true, true])).toMatchObject({ ok: false, reason: expect.stringMatching(/不允许修改/) })
     expect(endModesFor(room(), [true])).toMatchObject({ ok: false })
-    expect(buildRoomSet(room(), draft({ temp: 24, ends: [false, false] }), OK, R)).toMatchObject({ ok: false, reason: expect.stringMatching(/至少/) })
+    expect(buildRoomSet(room(), draft({ temp: 24, ends: [false, false] }), OK)).toMatchObject({ ok: false, reason: expect.stringMatching(/至少/) })
   })
   it('改了末端后读数里的末端选择被外部改了：冲突，不下发', () => {
     const d = editDraft(room(), null, { temp: 24, ends: [true, false] })
     const r = room({ wireEndModes: [{ ...ENDS[0], isSelected: false }, ENDS[1]] })
     expect(reconcileDraft(d, r, OK).conflict).toEqual(['ends'])
-    expect(buildRoomSet(r, d, OK, R).ok).toBe(false)
+    expect(buildRoomSet(r, d, OK).ok).toBe(false)
   })
   it('风速、湿度永远不改：-1', () => {
-    const x = q(buildRoomSet(room({ windSpeed: 100 }), draft({ temp: 20 }), OK, R))
+    const x = q(buildRoomSet(room({ windSpeed: 100 }), draft({ temp: 20 }), OK))
     expect(x.windSpeed).toBe(-1)
     expect(x.humidity).toBe(-1)
   })
@@ -280,7 +319,7 @@ describe('末端选择（点标签）', () => {
     const r = room({ wireEndModes: [AIR, ...E] })
     expect(toggleEnd(r, null, 0, OK)).toEqual({ ok: false, reason: '「全空气」不可取消' })
     expect(endModesFor(r, [false, true, false])).toEqual({ ok: false, reason: '「全空气」不可取消' })
-    expect(buildRoomSet(r, editDraft(r, null, { ends: [false, true, false] }), OK, R)).toEqual({ ok: false, reason: '「全空气」不可取消' })
+    expect(buildRoomSet(r, editDraft(r, null, { ends: [false, true, false] }), OK)).toEqual({ ok: false, reason: '「全空气」不可取消' })
     const r2 = room({ wireEndModes: [{ ...AIR, isSelected: false }, ...E] })
     expect(toggleEnd(r2, null, 0, OK)).toEqual({ ok: false, reason: '「全空气」不允许修改' })
     // 名称为空时按 type 显示（4 = 全空气）
@@ -289,10 +328,10 @@ describe('末端选择（点标签）', () => {
   it('只改末端：房间关着也能组装 201（标量全 -1），草稿不因房间关着被清；全不选 → 「至少选择一个末端」', () => {
     const off = room({ wireEndModes: E, on: false, switchKnown: true })
     const d = editDraft(off, null, { ends: [true, true] })
-    expect(q(buildRoomSet(off, d, OK, R))).toMatchObject({ temperature: -1, eco: -1, switch: -1, endModes: [{ isSelected: true }, { isSelected: true }] })
+    expect(q(buildRoomSet(off, d, OK))).toMatchObject({ temperature: -1, eco: -1, switch: -1, endModes: [{ isSelected: true }, { isSelected: true }] })
     expect(reconcileDraft(d, off, OK).draft).toBe(d)
-    expect(buildRoomSet(off, editDraft(off, d, { temp: 24 }), OK, R).ok).toBe(false)
-    expect(buildRoomSet(off, editDraft(off, null, { ends: [false, false] }), OK, R)).toEqual({ ok: false, reason: '至少选择一个末端' })
+    expect(buildRoomSet(off, editDraft(off, d, { temp: 24 }), OK).ok).toBe(false)
+    expect(buildRoomSet(off, editDraft(off, null, { ends: [false, false] }), OK)).toEqual({ ok: false, reason: '至少选择一个末端' })
   })
   it('温度已被面板追平、房间关着：剩下的末端照常做冲突检查，外部改了末端就不下发', () => {
     const E3 = (s: boolean[]) => ['风盘', '顶辐射', '地冷'].map((n, i) => ({ optionName: n, type: [0, 1, 3][i], isSelected: s[i], isChange: true, switch: 0 }))
@@ -300,10 +339,10 @@ describe('末端选择（点标签）', () => {
     const off = room({ on: false, switchKnown: true, setTemp: 26, wireEndModes: E3([true, false, true]) })
     const d = draft({ base: { setTemp: 25.5, eco: 0, ends: [true, false, false] }, temp: 26, ends: [true, true, false] })
     expect(reconcileDraft(d, off, OK)).toMatchObject({ conflict: ['ends'] })
-    expect(buildRoomSet(off, d, OK, R)).toEqual({ ok: false, reason: '面板设定值已在外部变化，请重新核对' })
+    expect(buildRoomSet(off, d, OK)).toEqual({ ok: false, reason: '面板设定值已在外部变化，请重新核对' })
     // 末端没被外部改：只剩末端改动，房间关着照样可以发
     const off2 = room({ on: false, switchKnown: true, setTemp: 26, wireEndModes: E3([true, false, false]) })
-    expect(q(buildRoomSet(off2, d, OK, R))).toMatchObject({ temperature: -1, endModes: [{ isSelected: true }, { isSelected: true }, { isSelected: false }] })
+    expect(q(buildRoomSet(off2, d, OK))).toMatchObject({ temperature: -1, endModes: [{ isSelected: true }, { isSelected: true }, { isSelected: false }] })
   })
   it('sameEnds：个数、顺序、名称、类型、is_change、is_selected 都要一致，switch 不比；sameQuery 同样不比末端 switch', () => {
     expect(sameEnds(E, E.map((m) => ({ ...m, switch: 0 })))).toBe(true)
@@ -312,7 +351,7 @@ describe('末端选择（点标签）', () => {
     expect(sameEnds(E, [E[0], { ...E[1], optionName: '顶辐射2' }])).toBe(false)
     expect(sameEnds(E, [E[0], { ...E[1], isSelected: true }])).toBe(false)
     expect(sameEnds(E, [E[0], { ...E[1], isChange: false }])).toBe(false)
-    const a = q(buildRoomSet(room({ wireEndModes: E }), editDraft(room({ wireEndModes: E }), null, { ends: [true, true] }), OK, R))
+    const a = q(buildRoomSet(room({ wireEndModes: E }), editDraft(room({ wireEndModes: E }), null, { ends: [true, true] }), OK))
     expect(sameQuery(a, { ...a, endModes: a.endModes.map((m) => ({ ...m, switch: 1 - m.switch })) })).toBe(true)
     expect(sameQuery(a, { ...a, endModes: a.endModes.map((m, i) => (i === 0 ? { ...m, isSelected: false } : m)) })).toBe(false)
   })

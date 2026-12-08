@@ -17,7 +17,7 @@ import { showToast, useConfirm } from '../app/feedback'
 import { useCapabilities, useCurrentProject, type Project } from '../data/org'
 import { isApiError } from '../api/errors'
 import type { WriteQuery } from '../api/ctrl'
-import { PROGRAMS, RANGE_HINT } from '../data/constants'
+import { PROGRAMS } from '../data/constants'
 import { lockKeysOf, lockOf, onForceReread, OTHER_ACCOUNT_TEXT, verify, type FieldResult, type LockInfo } from '../api/writeLock'
 import { describeFields, verdictOf } from '../api/writeLockVerify'
 import { roomSwitchReported } from '../api/config'
@@ -25,9 +25,9 @@ import type { CtrlReply } from '../api/ctrl'
 import {
   ALL, allRoomsTarget, roomTargetIssue, buildRoomSet, buildRoomSwitch, canStep, clearResult, describeChanges, describeDraft, describeResult, draftChanges, ecoLabel,
   editBlock, editDraft, endBlock, END_CHANGED_TEXT, END_MIN_TEXT, END_SWITCH_TIP, fmtTemp, sameEnds, shownEnds, toggleEnd, hasDraftChanges, isLocked, knownOff, match201, match206, noteCurrentProject, reconcileDraft, record201, record206,
-  resolveTempRange, runOp, sameQuery, stepTemp, summarize, switchBlock, SWITCH_UNREPORTED_NOTE, tempBlock, TEMP_OFF_NOTE, thermostatSource, useRooms, useRoomsRaw, useRoomStats,
+  rangeHint, runOp, sameQuery, stepTemp, summarize, switchBlock, SWITCH_UNREPORTED_NOTE, targetTempIssue, tempBlock, TEMP_OFF_NOTE, thermostatSource, useRooms, useRoomsRaw, useRoomStats,
   useWrites, useFreshRead, windLabel,
-  type ChartData, type FreshRead, type WireEndMode, type EditCtx, type EndMode, type RoomDraft, type RoomView, type Running, type StatsRange, type TempRange, type WriteResult,
+  type ChartData, type FreshRead, type WireEndMode, type EditCtx, type EndMode, type RoomDraft, type RoomView, type Running, type StatsRange, type WriteResult,
 } from '../features/thermostat'
 
 type WriteQuery201 = WriteQuery<201>
@@ -126,7 +126,6 @@ function resultText(res: WriteResult): string {
 interface RoomCardProps {
   room: RoomView
   ctx: EditCtx
-  range: TempRange
   selected: boolean
   onSelect: () => void
   draft: RoomDraft | null
@@ -149,7 +148,7 @@ interface RoomCardProps {
   raw: Pick<CtrlReply<200>, 'data'> | undefined
 }
 
-function RoomCard({ room: r, ctx, range, selected, onSelect, draft, conflict, onEdit, onDiscard, pending, onPending, lock, running, result, freshRead, raw }: RoomCardProps) {
+function RoomCard({ room: r, ctx, selected, onSelect, draft, conflict, onEdit, onDiscard, pending, onPending, lock, running, result, freshRead, raw }: RoomCardProps) {
   // 确认与当前项目都在真正发起下发的这个组件里取：卸载、离开、换项目时确认按取消结算
   const confirm = useConfirm()
   const { project } = useCurrentProject()
@@ -173,8 +172,8 @@ function RoomCard({ room: r, ctx, range, selected, onSelect, draft, conflict, on
   const endSel = shownEnds(r, draft)
   const endNames = r.endModes.map((m) => m.name)
   const endsEmpty = !!changes.ends && !changes.ends[1].some(Boolean)
-  // 下发按钮的禁用原因：只改末端时按 endBlock（房间关着也能发），否则按 editBlock；末端全不选时禁用
-  const sendBlock = (changes.ends && !changes.temp && !changes.eco ? endBlk : block) ?? (endsEmpty ? END_MIN_TEXT : null)
+  // 下发按钮的禁用原因：只改末端时按 endBlock（房间关着也能发），否则按 editBlock；末端全不选、草稿温度已不在可设范围内时禁用
+  const sendBlock = (changes.ends && !changes.temp && !changes.eco ? endBlk : block) ?? (endsEmpty ? END_MIN_TEXT : null) ?? (changes.temp ? targetTempIssue(changes.temp[1], r.tempRange) : null)
   const clickEnd = (i: number) => {
     if (isBusy) return
     const t = toggleEnd(r, draft, i, ctx)
@@ -205,7 +204,7 @@ function RoomCard({ room: r, ctx, range, selected, onSelect, draft, conflict, on
         const cur = latest.current.project
         if (!cur || cur.id !== p.id) return { ok: false, reason: '当前项目已变化' }
         const c = { online: cur.online === true, fresh: true }
-        const again = kind === 'set' ? buildRoomSet(fresh, confirmed.draft, c, range) : buildRoomSwitch(fresh, v!, c)
+        const again = kind === 'set' ? buildRoomSet(fresh, confirmed.draft, c) : buildRoomSwitch(fresh, v!, c)
         if (!again.ok) return { ok: false, reason: again.reason }
         const changed = !sameQuery(again.query, confirmed.query) || fresh.switchKnown !== r.switchKnown || (r.switchKnown && fresh.on !== r.on) || fresh.connected !== r.connected
           || (kind === 'set' && (!sameNum(fresh.setTemp, r.setTemp) || fresh.eco !== r.eco))
@@ -223,7 +222,7 @@ function RoomCard({ room: r, ctx, range, selected, onSelect, draft, conflict, on
   async function send() {
     const p0 = project
     if (!p0 || isLocked(p0)) return
-    const built = buildRoomSet(r, draft, ctx, range)
+    const built = buildRoomSet(r, draft, ctx)
     if (!built.ok) { showToast(built.reason, true); return }
     const dupe = raw ? roomTargetIssue(raw, r.equipmentId) : null
     if (dupe) { showToast(`${r.name}：${dupe}，本次未下发，请重新核对后再下发`, true); return }
@@ -267,7 +266,7 @@ function RoomCard({ room: r, ctx, range, selected, onSelect, draft, conflict, on
     await submit(p, { query: built.query, draft: null }, `${r.name} 已${v ? '开启' : '关闭'}，已生效`, 'switch', v)
   }
 
-  const step = (dir: 1 | -1) => { if (canEdit && !tBlock && shownTemp !== null) onEdit({ temp: stepTemp(shownTemp, dir, range) }) }
+  const step = (dir: 1 | -1) => { if (canEdit && !tBlock && shownTemp !== null) onEdit({ temp: stepTemp(shownTemp, dir, r.tempRange) }) }
   const tempTitle = block ?? tBlock ?? undefined
 
   return (
@@ -307,12 +306,12 @@ function RoomCard({ room: r, ctx, range, selected, onSelect, draft, conflict, on
           <span>设定温度{changes.temp && <span className="te-old num">原 <s>{fmtTemp(changes.temp[0])}</s></span>}</span>
           <div className="te-line"><div className="te-step">
             <button type="button" aria-label={`${r.name} 设定温度降低`} title={tempTitle}
-              disabled={!canEdit || !!tBlock || shownTemp === null || !canStep(shownTemp, -1, range)} onClick={() => step(-1)}>−</button>
+              disabled={!canEdit || !!tBlock || shownTemp === null || !canStep(shownTemp, -1, r.tempRange)} onClick={() => step(-1)}>−</button>
             <div className="v num" aria-label={`${r.name} 设定温度`}>{shownTemp === null ? '--' : fmtTemp(shownTemp)}<small>°C</small></div>
             <button type="button" aria-label={`${r.name} 设定温度升高`} title={tempTitle}
-              disabled={!canEdit || !!tBlock || shownTemp === null || !canStep(shownTemp, 1, range)} onClick={() => step(1)}>+</button>
+              disabled={!canEdit || !!tBlock || shownTemp === null || !canStep(shownTemp, 1, r.tempRange)} onClick={() => step(1)}>+</button>
           </div></div>
-          <div className="range-hint">{RANGE_HINT}</div>
+          <div className="range-hint">{rangeHint(r.tempRange)}</div>
         </div>
         <div className={changes.eco ? 'dirty' : undefined}>
           <span>节能模式{changes.eco && <span className="te-old">原 <s>{ecoLabel(changes.eco[0])}</s></span>}</span>
@@ -485,8 +484,6 @@ export default function Thermostat() {
   const list = rooms.data
   const statRoom = list?.find((r) => r.key === sel) ?? list?.[0]
   const stats = useRoomStats(project, statRoom, range, caps.thermostat)
-  // 后端以后在接口里给设定范围，现在回退 16 / 30 / 0.5
-  const tempRange = resolveTempRange(null)
   const online = project?.online === true
   // 最近一次读取失败（有旧数据）时不允许下发
   const ctx: EditCtx = { online, fresh: !rooms.isError }
@@ -535,7 +532,7 @@ export default function Thermostat() {
       <Card className="placeholder">
         <div className="ph-ico"><Icon icon={faFan} /></div>
         <h3>该项目无房间温控面板</h3>
-        {/* 8、12 都没有房间（后端 11/26）；只有 12 有新风运行设置 */}
+        {/* 只有 12 没有房间（8 按 1，口径见 src/data/org/capabilities.ts）；12 有新风运行设置 */}
         {caps.freshAirSettings
           ? <p>「{project.name}」为<b>新风单机版</b>项目，仅接入新风除湿机，不包含房间温控面板。<br />新风机的运行数据与运行设置请前往「新风除湿机」查看。</p>
           : <p>「{project.name}」的应用类型不包含房间温控面板。</p>}
@@ -643,7 +640,7 @@ export default function Thermostat() {
       </div>
       <div className="hj-grid g2">
         {list.map((r) => (
-          <RoomCard key={r.key} room={r} ctx={ctx} range={tempRange} selected={statRoom?.key === r.key} onSelect={() => setSel(r.key)}
+          <RoomCard key={r.key} room={r} ctx={ctx} selected={statRoom?.key === r.key} onSelect={() => setSel(r.key)}
             draft={draft?.key === r.key ? draft : null} conflict={draft?.key === r.key ? rec.conflict : []}
             onEdit={(patch) => void onEdit(r.key, patch)} onDiscard={() => setDraft((d) => (d?.key === r.key ? null : d))} pending={frozen && draft?.key === r.key} onPending={markPending}
             lock={lock} running={writes.running} result={writes.result(r.key)} freshRead={freshRead} raw={rawRooms.data} />

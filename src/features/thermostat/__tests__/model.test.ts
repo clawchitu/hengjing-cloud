@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { decodeReply, encodeMessage, type CtrlReply } from '@/api/ctrl'
 import * as pb from '@/api/gen/ctrl200_pb.js'
 import { setConfig } from '@/api/config'
-import { orderRooms, summarize, toRoomViews, windLabel, windOf } from '../model'
+import { orderRooms, roomTempRange, summarize, toRoomViews, windLabel, windOf } from '../model'
 import { flat200 } from '@/api/__tests__/setDataFixtures'
 
 const room = (o: Record<string, unknown> = {}) => ({
@@ -63,6 +63,25 @@ describe('ctrl 200 → RoomView', () => {
     expect(toRoomViews(roundTrip([room({ setTemp: -100 })]))[0].setTemp).toBeNull()
     expect(toRoomViews(roundTrip([room({ setTemp: 65536 })]))[0].setTemp).toBeNull()
     expect(toRoomViews(roundTrip([room({ setTemp: 0 })]))[0].setTemp).toBe(0)
+  })
+
+  it('设定温度范围：每个房间取自己 set_temp 的 min / max（不看 value、allow_auto）', () => {
+    const list = toRoomViews(roundTrip([
+      room({ id: 1, name: 'a', setTemp: { value: 25, min: 20, max: 28, allowAuto: true } }), room({ id: 2, name: 'b', setTemp: { value: 30, min: 18, max: 26 } }), room({ id: 3, name: 'c', setTemp: undefined }),
+    ]))
+    expect(list.map((r) => [r.setTemp, r.tempRange])).toEqual([
+      [25, { min: 20, max: 28, step: 0.5, reported: true }], [30, { min: 18, max: 26, step: 0.5, reported: true }], [null, { min: 16, max: 30, step: 0.5, reported: false }],
+    ])
+  })
+
+  it.each([
+    ['整个缺失', undefined], ['不是对象', 25], ['min 缺失', { max: 28 }], ['max 缺失', { min: 20 }], ['min 为 0', { min: 0, max: 28 }], ['max 为 0', { min: 20, max: 0 }],
+    ['NaN', { min: NaN, max: 28 }], ['Infinity', { min: 20, max: Infinity }], ['min = max', { min: 24, max: 24 }], ['min > max', { min: 28, max: 20 }],
+    ['max 65536（无数据）', { min: 20, max: 65536 }], ['min -100（无效）', { min: -100, max: 28 }], ['min 为负', { min: -5, max: 28 }],
+  ])('范围%s → 整体回退 16–30', (_, d) => expect(roomTempRange(d)).toEqual({ min: 16, max: 30, step: 0.5, reported: false }))
+
+  it('min / max 不是 0.5 的整数倍：向范围内收（经 float32 编解码）', () => {
+    expect(toRoomViews(roundTrip([room({ setTemp: { value: 25, min: 18.3, max: 27.8 } })]))[0].tempRange).toMatchObject({ min: 18.5, max: 27.5, reported: true })
   })
 
   it('房间开关可信与否：switchReported 显式给出；默认取 features.roomSwitchReported（真实接口默认 true）', () => {

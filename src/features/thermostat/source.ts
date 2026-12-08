@@ -8,7 +8,7 @@ import { buildProjectRoomSwitchSet, callCtrl, writeCtrl, type CtrlReply, type Wr
 import { ApiError } from '@/api/errors'
 import { isMockMode } from '@/api/config'
 import type { WriteProject } from '@/api/guard'
-import { orderRooms, roomsAsReply, WIND_AUTO, toRoomViews, type RoomView } from './model'
+import { orderRooms, roomsAsReply, roomTempRange, WIND_AUTO, toRoomViews, type RoomView } from './model'
 import { statsWindow, toChartData, type ChartData, type StatsRange } from './stats'
 
 export interface ThermostatSource {
@@ -62,6 +62,8 @@ export function fromMockRoom(r: api.Room): RoomView {
     humidity: r.humidity,
     dew: r.dew,
     setTemp: r.setTemp,
+    // 书房用真实样本里的 20–28，其余 16–30：演示每个房间范围不同
+    tempRange: roomTempRange(r.id === 'TP-04' ? { min: 20, max: 28 } : { min: 16, max: 30 }),
     windSpeed: FAN[r.fan] ?? null,
     eco: r.mode === '节能' ? 1 : 0,
     on: r.on,

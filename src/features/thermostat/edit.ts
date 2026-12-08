@@ -1,7 +1,8 @@
 // 房间卡片内修改设定温度与节能模式的规则（纯函数，不发请求）。依据 docs/design/thermostat-edit.md、
 // docs/plan-v1.md 文末后端答复（Q5、⑤⑥⑦）、docs/api/ctrl同步消息200-210.md 4.2、11/24 群里的决定，以及后端 11/25 答复：
 // - 只有温度和节能能改；风速只读；设定湿度去除；
-// - 温度 16–30℃、步长 0.5（后端以后在接口里给范围，缺失回退这个值）；
+// - 温度按每个房间自己的可设范围（200 set_temp 的 min / max，没给或无效回退 16–30℃，见 model.ts roomTempRange）、步长 0.5；
+//   只在改温度时检查：面板当前值在范围外不自动改，也不影响只改节能、末端、开关；
 // - 面板未连接、项目离线、最近一次读取失败时不允许设置；房间确定关着（开关读数可信且为关）时只能开房间。
 //   房间开关未上报（features.roomSwitchReported = false）时不拿它禁用温度和节能（11/25 第 1 条）；
 // - 节能模式下温度由系统设定：节能开启（面板或草稿）时温度不能改；同一次下发不能既改温度又开节能；
@@ -12,12 +13,12 @@
 //   （目前只有全空气，proto WorkModeData「该末端是否支持关闭」）不能改。房间关着时规则草稿和后端答复都没有说不能改末端，
 //   按「房间关着也可以改」处理（endBlock 只看面板 / 项目 / 读数，不看房间开关）。
 import { buildRoomTemperatureSet, type WriteQuery } from '@/api/ctrl'
-import { checkTemp, clampTemp, resolveTempRange } from '@/features/unified/rules'
+import { checkTemp, clampTemp } from '@/features/unified/rules'
 import type { TempRange } from '@/features/unified/constants'
-import { END_MODE_TYPES, knownOff, type RoomView, type WireEndMode } from './model'
+import { RANGE_HINT } from '@/data/constants'
+import { END_MODE_TYPES, knownOff, type RoomTempRange, type RoomView, type WireEndMode } from './model'
 
 export type { TempRange }
-export { resolveTempRange }
 
 /**
  * 一个房间的草稿：只记用户动过的项；base 是开始编辑时的面板值（用于发现外部修改）。
@@ -49,8 +50,23 @@ export function stepTemp(from: number, dir: 1 | -1, range: TempRange): number {
   return clampTemp(range.min + (base + dir) * range.step, range)
 }
 
-/** 到上限 / 下限时对应按钮禁用 */
-export const canStep = (v: number, dir: 1 | -1, range: TempRange) => (dir > 0 ? v < range.max - 1e-9 : v > range.min + 1e-9)
+/** 到上限 / 下限时对应按钮禁用；范围里没有可设的值（min > max）时两个方向都禁用 */
+export const canStep = (v: number, dir: 1 | -1, range: TempRange) => range.min <= range.max && (dir > 0 ? v < range.max - 1e-9 : v > range.min + 1e-9)
+
+const rangeText = (r: TempRange) => (r.min === r.max ? `${r.min}°C` : `${r.min}–${r.max}°C`)
+
+/** 设定温度下面的提示：控制屏给了范围写具体范围，没给（回退 16–30）保留原来的提示 */
+export function rangeHint(r: RoomTempRange): string {
+  if (!r.reported) return RANGE_HINT
+  return r.min > r.max ? '控制屏给的范围内没有可设的温度' : `可设 ${rangeText(r)}`
+}
+
+/** 要下发的目标温度不合法的原因（按这个房间读数里的范围）；合法为 null */
+export function targetTempIssue(v: number, r: TempRange): string | null {
+  if (r.min > r.max) return '控制屏给的范围内没有可设的温度'
+  if (v < r.min || v > r.max) return `目标温度 ${v.toFixed(1)}°C 超出可设范围 ${rangeText(r)}，请重新设置`
+  return checkTemp(v, r)
+}
 
 /** 最近一次读取面板失败（显示的是上一次成功的读数）：只禁用编辑和下发，不清草稿（见 reconcileDraft） */
 export const STALE_TEXT = '面板读数暂时获取失败，恢复后可下发'
@@ -216,21 +232,20 @@ export type BuildResult = { ok: true; query: WriteQuery<201> } | { ok: false; re
 
 /**
  * 草稿 → 201 Query。只放改了的标量（温度 / 节能），其余 -1；end_modes 没改传空列表，改了按这份读数完整传回（endModesFor）。
- * 不能设置、没有改动、有冲突、温度不合法、节能下改温度时不给 Query（不下发）
+ * 不能设置、没有改动、有冲突、温度不合法、节能下改温度时不给 Query（不下发）。
+ * 温度范围取自传进来的这份房间读数：确认后预检传新读数，范围变了、目标越界就在这里拦下（先于冲突检查，提示才说得清）
  */
-export function buildRoomSet(room: RoomView, draft: RoomDraft | null | undefined, ctx: EditCtx, range: TempRange): BuildResult {
+export function buildRoomSet(room: RoomView, draft: RoomDraft | null | undefined, ctx: EditCtx): BuildResult {
   const c = draftChanges(room, draft)
   // 只改末端：房间关着也可以发（endBlock）；改了温度 / 节能照旧（editBlock，房间关着不行）
   const block = (c.ends && !c.temp && !c.eco ? endBlock : editBlock)(room, ctx)
   if (block) return { ok: false, reason: block }
   if (!hasDraftChanges(c)) return { ok: false, reason: '没有需要下发的修改' }
+  const bad = c.temp ? targetTempIssue(c.temp[1], room.tempRange) : null
+  if (bad) return { ok: false, reason: bad }
   const rec = reconcileDraft(draft ?? null, room, ctx)
   if (rec.conflict.length) return { ok: false, reason: '面板设定值已在外部变化，请重新核对' }
-  if (c.temp) {
-    if (tempBlock(room, draft)) return { ok: false, reason: ECO_TEMP_TEXT }
-    const bad = checkTemp(c.temp[1], range)
-    if (bad) return { ok: false, reason: bad }
-  }
+  if (c.temp && tempBlock(room, draft)) return { ok: false, reason: ECO_TEMP_TEXT }
   // 末端：record201 带 ends（按顺序的 type:选中），matchRoomSet 逐个比对 is_selected（switch 不比）
   const ends = endModesFor(room, c.ends?.[1])
   if (!ends.ok) return { ok: false, reason: ends.reason }
