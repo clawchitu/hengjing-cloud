@@ -1,5 +1,5 @@
 import type React from 'react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { faEyeSlash, faEye, faChartLine, faSliders, faShieldHalved, faLock, faThermometerHalf, faWind, faDroplet, faCube } from '@fortawesome/free-solid-svg-icons'
 import { faUser as faUserR } from '@fortawesome/free-regular-svg-icons'
 import { Icon, LogoMark } from '../components/legacy'
@@ -15,6 +15,8 @@ import { isMockMode } from '../api/config'
 import { isApiError } from '../api/errors'
 import { signIn } from '../api/session'
 import { loginDefaults, loginSchema, type LoginValues } from './loginSchema'
+import { canOfferCredential, clearRemembered, offerCredential, readRemembered, REMEMBER_HINT, REMEMBER_HINT_UNSUPPORTED, REMEMBER_OFF_HINT, writeRemembered } from '../features/account/remember'
+import { takeLoginHandoff } from '../features/account/handoff'
 
 // deterministic pseudo random
 function rng(seed: number) { return () => ((seed = (seed * 16807) % 2147483647) / 2147483647) }
@@ -108,9 +110,30 @@ function NightScene() {
 export default function Login() {
   const { login, toast } = useApp()
   const [show, setShow] = useState(false)
-  const form = useForm<LoginValues>({ resolver: zodResolver(loginSchema), defaultValues: loginDefaults })
+  // 初值只算一次：修改密码后带过来的账号（只在内存）优先；否则用上次记住的账号。记住过账号 = 上次勾了「记住密码」
+  const [init] = useState(() => {
+    const handoff = takeLoginHandoff()
+    const remembered = readRemembered()
+    return { handoff, values: { ...loginDefaults, account: handoff?.account || remembered, remember: !!remembered } }
+  })
+  const form = useForm<LoginValues>({ resolver: zodResolver(loginSchema), defaultValues: init.values })
   const busy = form.formState.isSubmitting
-  const mockLogin = __HJC_MOCK__ && isMockMode()
+  // 刚去掉勾：在小字位置说明一次（网页删不了浏览器里已保存的密码）
+  const [justOff, setJustOff] = useState(false)
+  const [supported] = useState(canOfferCredential)
+  useEffect(() => {
+    if (!init.handoff) return
+    toast(init.handoff.notice)
+    // 账号已预填，焦点放到密码框
+    form.setFocus('password')
+  }, [init, toast, form])
+
+  /** 登录成功后按勾选执行：勾了记账号名并请浏览器保存密码；没勾清掉之前记的。密码不写任何存储 */
+  const applyRemember = (account: string, password: string, remember: boolean, askBrowser: boolean) => {
+    if (!remember) return clearRemembered()
+    writeRemembered(account)
+    if (askBrowser) void offerCredential(account, password)
+  }
 
   // 跳转由 main.tsx 的 LoginRoute 在登录态变化后统一处理（回原路径或首页）
   const done = () => toast('登录成功，欢迎回来')
@@ -124,6 +147,7 @@ export default function Login() {
         // 后端文案（密码错误、经销商未配置集成功能等）原样提示；令牌类技术细节已在 errors.ts 统一成中文
         return toast(isApiError(e) ? e.message : '登录失败，请重试', true)
       }
+      applyRemember(account, password, remember, true)
       return done()
     }
     let auth
@@ -132,7 +156,9 @@ export default function Login() {
     } catch {
       return toast('用户名或密码错误', true)
     }
-    login(auth, remember)
+    // 演示模式只记账号，不调浏览器的保存接口；和真实模式一样不自动登录（演示登录态只放 sessionStorage）
+    applyRemember(account, password, remember, false)
+    login(auth, false)
     done()
   }
   // 校验不通过时沿用原来的提示方式和文案（toast），不在输入框下方插入文字，界面不变
@@ -181,12 +207,26 @@ export default function Login() {
                 </InputGroup>
               </FormItem>
             )} />
-            {/* 真实接口的令牌只存 sessionStorage、关浏览器即失效（src/api/tokens.ts），「记住我」没有意义，不显示；演示数据照旧 */}
-            {mockLogin && <div className="login-row">
+            {/* 记住密码（plan-v2 4.4 做法 A）：密码交给浏览器保存，页面只记账号名；令牌仍只存 sessionStorage，不自动登录 */}
+            <div className="login-row">
               <FormField control={form.control} name="remember" render={({ field }) => (
-                <label><Checkbox name={field.name} ref={field.ref} checked={field.value} onCheckedChange={(v) => field.onChange(v === true)} onBlur={field.onBlur} />记住我</label>
+                <label>
+                  <Checkbox
+                    name={field.name} ref={field.ref} checked={field.value} onBlur={field.onBlur} aria-describedby="remember-hint"
+                    onCheckedChange={(v) => {
+                      const on = v === true
+                      field.onChange(on)
+                      // 去掉勾：立刻清掉记住的账号名
+                      if (!on) clearRemembered()
+                      setJustOff(!on)
+                    }}
+                  />记住密码
+                </label>
               )} />
-            </div>}
+            </div>
+            <div id="remember-hint" className="login-note" role={justOff ? 'status' : undefined}>
+              {justOff ? REMEMBER_OFF_HINT : supported ? REMEMBER_HINT : REMEMBER_HINT_UNSUPPORTED}
+            </div>
             <button className="btn-login" disabled={busy}>{busy ? '登录中…' : '登 录'}</button>
           </form>
         </Form>

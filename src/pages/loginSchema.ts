@@ -10,4 +10,5 @@ export const loginSchema = z.object({
 
 export type LoginValues = z.infer<typeof loginSchema>
 
-export const loginDefaults: LoginValues = { account: '', password: '', remember: true }
+/** 「记住密码」默认不勾（plan-v2 4.4）；登录页按上次是否记住了账号覆盖 account / remember */
+export const loginDefaults: LoginValues = { account: '', password: '', remember: false }

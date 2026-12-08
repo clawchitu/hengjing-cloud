@@ -229,22 +229,25 @@ test.describe('Checkbox', () => {
     return { border: c(q('border'), 'stroke'), borderShown: q('border') ? getComputedStyle(q('border')!).display !== 'none' : false, accent: c(q('accent'), 'fill') }
   })
 
-  test('登录「记住我」：点文字只切换一次；悬停时描边 / 底色变深', async ({ page }) => {
+  test('登录「记住密码」：点文字只切换一次；悬停时描边 / 底色变深', async ({ page }) => {
     await page.goto('/login')
     await settle(page)
-    const cb = page.getByRole('checkbox', { name: '记住我' })
+    const cb = page.getByRole('checkbox', { name: '记住密码' })
+    // 默认不勾（没记过账号）：先点文字勾上，再按原来的顺序检查
+    await expect(cb).toHaveAttribute('aria-checked', 'false')
+    await page.getByText('记住密码', { exact: true }).click()
     await expect(cb).toHaveAttribute('aria-checked', 'true')
     await page.mouse.move(0, 0)
     expect((await cbColors(cb)).accent).toBe('rgb(8, 145, 178)')
     await cb.hover()
     expect((await cbColors(cb)).accent).toBe('rgb(6, 101, 124)')
-    await page.getByText('记住我', { exact: true }).click()
+    await page.getByText('记住密码', { exact: true }).click()
     await expect(cb).toHaveAttribute('aria-checked', 'false')
     await page.mouse.move(0, 0)
     expect(await cbColors(cb)).toEqual({ border: 'rgb(118, 118, 118)', borderShown: true, accent: null })
     await cb.hover()
     expect((await cbColors(cb)).border).toBe('rgb(79, 79, 79)')
-    await page.getByText('记住我', { exact: true }).click()
+    await page.getByText('记住密码', { exact: true }).click()
     await expect(cb).toHaveAttribute('aria-checked', 'true')
   })
 

@@ -3,6 +3,8 @@ export function safeFrom(from: unknown): string | null {
   if (typeof from !== 'string' || !from.startsWith('/') || from.startsWith('//') || /[\\\u0000-\u001f]/.test(from)) return null
   const path = from.split(/[?#]/)[0]
   if (path === '/login' || path.startsWith('/login/')) return null
+  // 修改密码成功后会退出登录：重新登录不回修改密码页
+  if (path === '/password') return null
   return from
 }
 

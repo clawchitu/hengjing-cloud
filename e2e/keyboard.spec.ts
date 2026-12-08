@@ -26,15 +26,16 @@ test('Switch：空格切换，aria-checked 跟随', async ({ page, login }) => {
 test('Checkbox：空格切换', async ({ page }) => {
   await page.goto('/login')
   await tick(page, 500)
-  const cb = page.getByRole('checkbox', { name: '记住我' })
-  await expect(cb).toHaveAttribute('aria-checked', 'true')
+  // 「记住密码」默认不勾（没记过账号）
+  const cb = page.getByRole('checkbox', { name: '记住密码' })
+  await expect(cb).toHaveAttribute('aria-checked', 'false')
   await cb.focus()
   await page.keyboard.press('Space')
   await tick(page)
-  await expect(cb).toHaveAttribute('aria-checked', 'false')
+  await expect(cb).toHaveAttribute('aria-checked', 'true')
   await page.keyboard.press('Space')
   await tick(page)
-  await expect(cb).toHaveAttribute('aria-checked', 'true')
+  await expect(cb).toHaveAttribute('aria-checked', 'false')
 })
 
 test('Select：方向键选择，Esc 关闭并回到触发器', async ({ page, login }) => {
