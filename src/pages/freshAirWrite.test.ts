@@ -27,7 +27,7 @@ import { OrgGate } from '../app/OrgGate'
 import Layout from '../components/Layout'
 import { __resetCurrentForTests, setStoredProjectId } from '../data/org/current'
 import { __resetSessionViewForTests } from '../data/session'
-import { __resetFreshAirForTests, FRESH_ROUTES, TEXT_DEVICE_OFF, TEXT_STALE, TEXT_SWITCH_MISMATCH, TEXT_WRITE_FORBIDDEN, TEXT_WRITE_OFF } from '../features/freshAir'
+import { __resetFreshAirForTests, FRESH_ROUTES, TEXT_DEVICE_OFF, TEXT_STALE, TEXT_WRITE_FORBIDDEN, TEXT_WRITE_OFF } from '../features/freshAir'
 import { __resetWritesForTests } from '../features/thermostat/writes'
 import FreshAir from './FreshAir'
 import { flat210 } from '../api/__tests__/setDataFixtures'
@@ -210,7 +210,6 @@ describe('204 组装（经真实写入口，解码实际请求体）', () => {
     expect(body204(writes(be)[0])).toEqual({ id: ID, name: 'TXFS500', controlType: 0, dewPoint: -1, humiditySet: 56, windSpeed: -1, switch: -1 })
     // 提示只说用户改的那一项（控制类型是按规则带上的，没有改）
     await waitFor(() => expect(toasts()).toBe('TXFS500 已生效：湿度设定 56 %RH'))
-    expect(panel().textContent).not.toContain('开关读数不一致')
   })
 
   it('没有改动时下发按钮禁用', async () => {
@@ -258,7 +257,6 @@ describe('可改项', () => {
     backend()
     await open()
     expect(panel().textContent).toContain(TEXT_DEVICE_OFF)
-    expect(panel().textContent).not.toContain('开关读数不一致')
     expect(opt('风速', '高').disabled).toBe(true)
     expect(opt('开关', '开').disabled).toBe(false)
     fireEvent.click(opt('开关', '开'))
@@ -266,13 +264,11 @@ describe('可改项', () => {
     expect(opt('控制类型', '露点控制').disabled).toBe(true)
   })
 
-  it('202 说开着、210 开关读到关：提示读数不一致，但仍按运行设置拦（只能先开机），不发 204', async () => {
+  it('202 说开着、210 开关读到关：面板只看运行设置（210）的开关，照旧只能先开机', async () => {
     r210 = S210({ switch: 0 })
     const be = backend()
     await open()
-    expect(panel().textContent).toContain(TEXT_SWITCH_MISMATCH)
     expect(panel().textContent).toContain(TEXT_DEVICE_OFF)
-    expect(panel().querySelector('[data-hint="switch-mismatch"]')!.getAttribute('role')).toBe('note')
     expect(opt('风速', '高').disabled).toBe(true)
     expect(stepBtn('湿度设定升高').disabled).toBe(true)
     expect(sendBtn().disabled).toBe(true)

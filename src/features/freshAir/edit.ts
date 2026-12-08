@@ -27,11 +27,7 @@ export interface FaDraft {
 }
 
 /** 面板上下文：writable 为 null 表示可以下发，否则是只读的原因（功能开关 freshAirWrite 关着、没有权限） */
-export interface FaCtx {
-  online: boolean; fresh: boolean; connected: boolean; writable: string | null
-  /** 202 里这台设备的开关（设备状态）：true 开、false 关、null / 不给 = 不知道。只用来提示读数不一致（switchMismatch），不影响能不能改 */
-  unitOn?: boolean | null
-}
+export interface FaCtx { online: boolean; fresh: boolean; connected: boolean; writable: string | null }
 
 export const TEXT_WRITE_OFF = '运行设置下发暂未开放，当前仅显示设备读到的设置'
 export const TEXT_WRITE_FORBIDDEN = '当前账号没有下发运行设置的权限，当前仅显示设备读到的设置'
@@ -39,7 +35,6 @@ export const TEXT_OFFLINE = '项目离线，不能设置'
 export const TEXT_STALE = '运行设置读数暂时获取失败，恢复后可下发'
 export const TEXT_DISCONNECTED = '设备未连接，不能设置'
 export const TEXT_DEVICE_OFF = '设备已关闭，请先开启再设置'
-export const TEXT_SWITCH_MISMATCH = '开关读数不一致：设备状态为「开」，运行设置读到「关」。以运行设置为准，需要先开启再设置'
 export const TEXT_CT_LOCKED = '该设备的控制类型不可切换'
 export const TEXT_DEW_INACTIVE = '当前为湿度控制，露点设定不生效'
 export const TEXT_HUM_INACTIVE = '当前为露点控制，湿度设定不生效'
@@ -60,14 +55,6 @@ export function panelBlock(ctx: FaCtx): string | null {
   if (!ctx.connected) return TEXT_DISCONNECTED
   return null
 }
-
-/**
- * 202 说设备开着、210 的开关读到关（12/8 在 260911001 实测到）。只用于在面板上提示一句，不放开编辑：
- * 12/8 真机测试看到这块屏的 202 读数会在两个项目的值之间跳，202 的「开」不可靠；而设备关着时下发露点会出异常（控制类型被改掉）。
- * 所以能不能改仍只看 210（deviceOff）
- */
-export const switchMismatch = (s: SettingsView, ctx: Pick<FaCtx, 'unitOn'>) =>
-  ctx.unitOn === true && s.fields.switch.state === 'settable' && s.fields.switch.value === 0
 
 /** 设备按「关」处理（只能改开关）：210 的开关读数或草稿是关。开关读数不可设置 / 无效时不按关处理 */
 export const deviceOff = (s: SettingsView, d: FaDraft | null | undefined): boolean =>

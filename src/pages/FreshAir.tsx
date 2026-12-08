@@ -29,7 +29,7 @@ import { useCurrentProject, type Project } from '../data/org'
 import { timeLabel } from '../data/sensors'
 import { clearResult as clearResultOf, isLocked, noteCurrentProject, useWrites, type Running, type WriteResult } from '../features/thermostat/writes'
 import {
-  build204, canStepSetpoint, CONTROL_TYPES, deviceOff, rangeText, switchMismatch, TEXT_SWITCH_MISMATCH, describeChanges, describeDraft, describeResult, draftChanges, editBlock, editDraft, faTarget, FIELD_STATE, hoursText,
+  build204, canStepSetpoint, CONTROL_TYPES, deviceOff, rangeText, describeChanges, describeDraft, describeResult, draftChanges, editBlock, editDraft, faTarget, FIELD_STATE, hoursText,
   fieldBlock, hasSettings, isGood, panelBlock, reconcileDraft, resultText, runFreshAirSet, shownOf, stepSetpoint, SWITCHES_210,
   TEXT_CT_LOCKED, TEXT_DEVICE_OFF, useFreshPair, writableReason, useRefetchFreshAir, useSettings, useUnits, valueText, VERDICT_TEXT, WIND_SPEEDS_210,
   type FaCtx, type FaDraft, type FreshPair, type Setpoint, type SettingsState, type SettingsView, type UnitView,
@@ -325,14 +325,12 @@ function SettingsEditor(p: EditorProps) {
   const { s, draft } = p
   const ct = shownOf(s, draft, 'controlType')
   const off = deviceOff(s, draft)
-  const mismatch = switchMismatch(s, p.ctx)
   return (
     <>
       <FieldBox s={s} draft={draft} f="switch" label="开关">
         <Options {...p} label="开关" f="switch" cls="ctl-type" opts={[[1, '开', faPowerOff], [0, '关', faPowerOff]]} />
       </FieldBox>
       {off && <div className="ctl-hint" data-hint="off"><Icon icon={faLock} />{TEXT_DEVICE_OFF}</div>}
-      {mismatch && <div className="ctl-hint" data-hint="switch-mismatch" role="note"><Icon icon={faCircleInfo} />{TEXT_SWITCH_MISMATCH}</div>}
       <FieldBox s={s} draft={draft} f="controlType" label="控制类型">
         <Options {...p} label="控制类型" f="controlType" cls="ctl-type" opts={[[1, '露点控制', faTemperatureLow], [0, '湿度控制', faDroplet]]} />
       </FieldBox>
@@ -381,7 +379,7 @@ function SettingsPanel(props: PanelProps) {
   const present = usePresent()
   const ready = st.kind === 'ready' ? st : null
   const s = ready?.settings ?? null
-  const ctx: FaCtx = { online: project.online === true, fresh: !ready?.staleError, connected: unit.connected, writable, unitOn: unit.on }
+  const ctx: FaCtx = { online: project.online === true, fresh: !ready?.staleError, connected: unit.connected, writable }
   const latest = useLatest({ project: current, s, draft, writable })
   const msg = settingsMessage(st)
   const deviceId = s?.deviceId ?? null
@@ -523,7 +521,7 @@ export default function FreshAir() {
   const discard = () => setDraftState((st) => (st.pid === pid ? { pid, d: null, notice: st.notice } : st))
   const markPending = (on: boolean) => setDraftState((st) => (st.pid === pid && st.d ? { ...st, pending: on } : st))
   const s = settings.kind === 'ready' ? settings.settings : null
-  const ctx: FaCtx = { online: project?.online === true, fresh: settings.kind === 'ready' && !settings.staleError, connected: u?.connected === true, writable, unitOn: u?.on ?? null }
+  const ctx: FaCtx = { online: project?.online === true, fresh: settings.kind === 'ready' && !settings.staleError, connected: u?.connected === true, writable }
   const onDevice = !!rawDraft && !!s && rawDraft.deviceId === s.deviceId
   const rec = !rawDraft || !onDevice ? { draft: rawDraft, conflict: [] as Field204[] } : frozen ? { draft: rawDraft, conflict: [] as Field204[] } : reconcileDraft(rawDraft, s, ctx)
   const draft = rec.draft
