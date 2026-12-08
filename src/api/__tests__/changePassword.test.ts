@@ -74,6 +74,20 @@ describe('changeMyPassword', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('首次被令牌校验拒绝（401 code 16）：续期后重发一次，请求体相同；第一次没有执行，所以密码只改一次', async () => {
+    localStorage.setItem('hjc-last-activity', String(Date.now())) // 续期前会查 8 小时无操作
+    let n = 0
+    const be = fakeBackend({
+      '/me/change-password': () => (++n === 1 ? json({ code: 16, message: 'token expired' }, 401) : json({})),
+      '/auth/refresh': () => json({ access_token: jwt('u1') + 'x', refresh_token: 'R2', expires_in: 7200 }),
+    })
+    await expect(changeMyPassword(OLD, NEW)).resolves.toBeUndefined()
+    const calls = be.callsTo('/me/change-password')
+    expect(calls).toHaveLength(2)
+    expect(calls[0].body).toEqual(calls[1].body)
+    expect(be.callsTo('/auth/refresh')).toHaveLength(1)
+  })
+
   it('没有权限（网关 403 no permission）：抛 forbidden，不当成登录失效', async () => {
     fakeBackend({ '/me/change-password': () => text('no permission', 403) })
     await expect(changeMyPassword(OLD, NEW)).rejects.toMatchObject({ kind: 'forbidden' })

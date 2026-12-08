@@ -269,14 +269,19 @@ function UserMenu({ onLogout }: { onLogout: () => void }) {
       </PopoverTrigger>
       <PopoverContent
         align="end"
+        ref={menu}
         className="user-menu"
+        // Radix 默认给弹层 role="dialog"；这里是菜单，直接标成 menu（读屏不会读成「对话框里的菜单」）
+        role="menu"
+        aria-label="用户菜单"
+        onKeyDown={move}
         onOpenAutoFocus={(e) => { e.preventDefault(); items()[0]?.focus() }}
       >
-        <div ref={menu} role="menu" aria-label="用户菜单" onKeyDown={move}>
+        <>
           <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(() => nav('/password'))}><Icon icon={faKey} />修改密码</button>
           <div className="user-menu-sep" role="separator" />
           <button type="button" role="menuitem" className="user-menu-item" onClick={() => pick(onLogout)}><Icon icon={faRightFromBracket} />退出登录</button>
-        </div>
+        </>
       </PopoverContent>
     </Popover>
   )

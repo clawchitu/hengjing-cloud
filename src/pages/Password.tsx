@@ -39,8 +39,6 @@ export default function Password() {
       try {
         await changeMyPassword(oldPassword, newPassword)
       } catch (e) {
-        // 登录已失效：会话层会跳回登录页，这里不再叠一条提示
-        if (isApiError(e) && e.kind === 'unauthenticated') return
         const text = isApiError(e) ? (e.kind === 'network' || e.kind === 'timeout' ? PASSWORD_TEXT.network : e.message || PASSWORD_TEXT.failed) : PASSWORD_TEXT.failed
         if (isApiError(e) && e.kind === 'bad_request' && isWrongOldPassword(e.message)) {
           form.resetField('oldPassword')

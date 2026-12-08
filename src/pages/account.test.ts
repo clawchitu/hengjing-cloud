@@ -279,8 +279,13 @@ describe('修改密码页', () => {
   it('成功：只发一次请求；退出登录回登录页，账号预填、提示「密码已修改，请用新密码登录」；不自动登录；存储里没有密码', async () => {
     const be = backend({ '/me/change-password': () => json({}) })
     localStorage.setItem(REMEMBER_KEY, ACCOUNT)
+    const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((k) => vi.spyOn(console, k).mockImplementation(() => {}))
     await openPassword()
     await fill(OLD, NEW, NEW)
+    // 密码不进日志、不进 cookie
+    const logged = JSON.stringify(logs.flatMap((l) => l.mock.calls).map((a) => a.map(String)))
+    expect(logged).not.toContain(OLD); expect(logged).not.toContain(NEW)
+    expect(document.cookie).not.toContain(OLD); expect(document.cookie).not.toContain(NEW)
     expect(be.callsTo('/me/change-password')).toHaveLength(1)
     expect(be.callsTo('/me/change-password')[0].body).toEqual({ old_password: OLD, new_password: NEW })
     await waitFor(() => expect(where()).toBe('/login'))
@@ -328,6 +333,20 @@ describe('修改密码页', () => {
 
   it('断网：提示「无法确认是否修改成功」，不自动重发，不退出登录', async () => {
     const be = backend({ '/me/change-password': () => { throw new TypeError('Failed to fetch') } })
+    await openPassword()
+    await fill(OLD, NEW, NEW)
+    expect(document.querySelector('.password-error[role="alert"]')!.textContent).toBe(PASSWORD_TEXT.network)
+    expect(be.callsTo('/me/change-password')).toHaveLength(1)
+    expect(where()).toBe('/password')
+    expect(readTokens()).not.toBeNull()
+  })
+
+  it.each([
+    ['网关 502', 502],
+    ['网关 504（超时）', 504],
+    ['408（超时）', 408],
+  ])('%s：同样提示「无法确认是否修改成功」，不说没改成；只发一次，不退出登录', async (_n, status) => {
+    const be = backend({ '/me/change-password': () => json({ code: 4, message: 'x' }, status) })
     await openPassword()
     await fill(OLD, NEW, NEW)
     expect(document.querySelector('.password-error[role="alert"]')!.textContent).toBe(PASSWORD_TEXT.network)
