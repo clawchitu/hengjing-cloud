@@ -29,6 +29,10 @@ export interface ProjectEntity {
   brief_stat?: { device_count?: string | number; room_count?: string | number }
   /** 只在 true 时出现（proto3 不输出 false），缺失即离线 */
   online?: boolean
+  /** 滤网寿命，life 是百分比，可能没有（口径见 src/data/org/projectStatus.ts） */
+  filter_life?: { id?: string; name?: string; type?: number; life?: number }[]
+  /** 最后在线的时间点，10 位秒的字符串；只有 /ctrl/projects 返回，在线项目也可能有 */
+  last_offline?: string
 }
 
 export interface IntegratedProjectEntity {

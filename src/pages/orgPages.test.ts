@@ -103,6 +103,47 @@ describe('Groups（真实数据形状）', () => {
     expect([...container.querySelectorAll('tbody[data-slot="table-body"] > tr')].map((r) => r.querySelector('td')!.textContent)).toEqual(['测试项目0829'])
   })
 
+  it('滤网寿命、离线时长两栏：取自 /ctrl/projects，≤ 0 标红，没有数据显示 --；页面开着时离线时长会更新', async () => {
+    const NOW = Date.parse('2026-01-15T10:00:00+08:00')
+    const ago = (h: number) => String(NOW / 1000 - h * 3600)
+    const projects = [
+      { id: 'a', name: '在线甲', online: true, last_offline: ago(50), filter_life: [{ life: 100 }, { life: 6 }] },
+      { id: 'b', name: '离线乙', last_offline: ago(77), filter_life: [{ life: 100 }, { name: '没有 life' }] },
+      { id: 'c', name: '离线丙', last_offline: ago(0.995), filter_life: [{ life: -2 }] },
+      { id: 'd', name: '离线丁', last_offline: ago(48), filter_life: [{ name: '没有 life' }] },
+      { id: 'e', name: '离线戊', filter_life: [] },
+      { id: 'f', name: '离线己', last_offline: ago(-5), filter_life: [{ life: 0 }] },
+    ]
+    backend({
+      '/ctrl/projects': () => json({ project_entities: projects }),
+      '/integrated-projects': () => json({ entities: [{ ...GROUPS[0], project_ids: projects.map((p) => p.id) }] }),
+    })
+    await signIn('u', 'pw', true)
+    // 固定时钟；只接管 Date 和 setInterval，其余定时器照常（等待渲染要用）
+    const ticks: (() => void)[] = []
+    const realInterval = globalThis.setInterval
+    const date = vi.spyOn(Date, 'now').mockReturnValue(NOW)
+    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 60_000) ticks.push(fn)
+      return realInterval(ms === 60_000 ? () => {} : fn, ms)
+    }) as never)
+    try {
+      mount(createElement(Groups))
+      await screen.findByText('在线甲')
+      const cells = (name: string) => { const td = screen.getByText(name).closest('tr')!.querySelectorAll('td'); return [td[3].textContent, td[4].textContent, td[4].classList.contains('red')] }
+      expect(screen.getAllByRole('columnheader').map((h) => h.textContent).slice(3, 5)).toEqual(['是否在线', '滤网寿命'])
+      expect(cells('在线甲')).toEqual(['在线', '6%', false])
+      expect(cells('离线乙')).toEqual(['离线 3天5小时', '100%', false])
+      expect(cells('离线丙')).toEqual(['离线 不足1小时', '-2%', true])
+      expect(cells('离线丁')).toEqual(['离线 2天', '--', false])
+      expect(cells('离线戊')).toEqual(['离线', '--', false])
+      expect(cells('离线己')).toEqual(['离线', '0%', true])
+      date.mockReturnValue(NOW + 60_000)
+      act(() => ticks.forEach((t) => t()))
+      expect(cells('离线丙')[0]).toBe('离线 1小时')
+    } finally { date.mockRestore(); interval.mockRestore() }
+  })
+
   it('项目显示 code 和应用名称（appName），空集成项目的在线比例不出现 NaN', async () => {
     backend()
     await signIn('u', 'pw', true)

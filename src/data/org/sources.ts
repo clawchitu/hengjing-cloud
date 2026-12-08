@@ -34,6 +34,13 @@ export interface OrgSource {
 /** 演示数据的区域文字：「城市 区县」（真实数据的格式见 regionText） */
 const mockArea = (p: { city?: string; district?: string }) => [p.city, p.district].filter(Boolean).join(' ')
 
+/**
+ * 演示数据的 lastOnline 以演示日 2025-06-18 15:45 为「现在」：换算成相对本机时间的 lastOffline，
+ * 这样离线时长固定是几小时、几天，不会随真实日期越来越长
+ */
+const DEMO_NOW = Date.parse('2025-06-18T15:45:00+08:00')
+const mockLastOffline = (at?: string) => (at ? Math.floor((Date.now() - DEMO_NOW + Date.parse(at.replace(' ', 'T') + '+08:00')) / 1000) : undefined)
+
 const viewCache = new Map<string, { dealers: Dealer[]; groups: Group[]; projects: Project[] }>()
 function mockView(user: User) {
   const key = user.username + '|' + user.role
@@ -41,7 +48,7 @@ function mockView(user: User) {
   if (!v) {
     const s = scopeOf(user)
     // 演示项目没有控制屏编号，沿用演示版的网关编号（GW-xxxxx）作控制屏编号，连接状态页与离线横幅显示它
-    const projects: Project[] = s.projects.map((p) => ({ ...p, code: p.id, area: mockArea(p), controlScreenId: gatewayOf(p.id) }))
+    const projects: Project[] = s.projects.map((p) => ({ ...p, code: p.id, area: mockArea(p), controlScreenId: gatewayOf(p.id), lastOffline: mockLastOffline(p.lastOnline) }))
     const groups: Group[] = s.groups.map((g) => ({ ...g, code: g.id, projectIds: s.projects.filter((p) => p.groupId === g.id).map((p) => p.id) }))
     v = withMockExtra(user, { dealers: s.dealers.map((d) => ({ ...d })), groups, projects })
     viewCache.set(key, v)

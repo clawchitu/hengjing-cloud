@@ -63,6 +63,10 @@ export interface Project {
   distributorName?: string
   controlScreenId?: string
   dtuId?: string
+  /** 滤网寿命百分比（各滤网的最小值，≤ 0 要标红）；没有数据为 null 或缺失。显示用 filterLifeView */
+  filterLife?: number | null
+  /** 最后在线的时间点（Unix 秒），在线项目也可能有。显示用 offlineDuration */
+  lastOffline?: number
   // 以下只有演示数据有
   temp?: number
   humidity?: number
