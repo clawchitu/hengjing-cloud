@@ -381,10 +381,10 @@ describe('通用：所有写消息的枚举字段，线上编码值都必须是�
       expect(() => assertEnumsDefined(Q203, { systemSwitch: -1, systemMode: v, roomSwitch: -1, roomTemp: -1 }), String(v)).toThrow(/不在枚举/)
     }
   })
-  it('已停用的 9 种运行模式（6、8–15）虽在枚举里，编码前一律拒发 write_blocked（203 与 unified-ctrls-send 同一道检查）', () => {
+  it('哪套表单都没有的 6 种运行模式（6、10、12–15）虽在枚举里，编码前一律拒发 write_blocked（203 与 unified-ctrls-send 同一道检查）', () => {
     const all = Object.values(pb.UnifiedCtrlSetQuery_OperatingMode).filter((v): v is number => typeof v === 'number')
     const retired = all.filter((v) => v !== MODE_UNCHANGED && !OPERATING_MODES.has(v))
-    expect(retired.sort((a, b) => a - b)).toEqual([6, 8, 9, 10, 11, 12, 13, 14, 15])
+    expect(retired.sort((a, b) => a - b)).toEqual([6, 10, 12, 13, 14, 15])
     for (const v of retired) {
       expect(() => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ systemMode: v })), String(v)).toThrow(expect.objectContaining({ kind: 'write_blocked' }))
       expect(() => encodeWrite('unified-ctrls-send', Q203, buildUnifiedCtrlSet({ systemMode: v, roomSwitch: 1 })), String(v)).toThrow(expect.objectContaining({ kind: 'write_blocked' }))

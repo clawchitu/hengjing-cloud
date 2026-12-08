@@ -15,9 +15,9 @@ import { base64Decode, base64Encode, BinaryReader, BinaryWriter, WireType } from
 import { getCurrentUserId } from './auth'
 import { getConfig } from './config'
 import { ApiError } from './errors'
-import { assertEnumsDefined, assertNoImplicitZero, type FRESH_203, type WriteOp, type WriteProject } from './guard'
+import { assertEnumsDefined, assertNoImplicitZero, type WriteOp, type WriteProject } from './guard'
 import { request, requestWrite } from './http'
-import { MODE_UNCHANGED } from './values'
+import { checkUnifiedValues, MODE_UNCHANGED, unifiedFormOf } from './values'
 import { FeatureSet_FieldPresence } from '@bufbuild/protobuf/wkt'
 import * as pb from './gen/ctrl200_pb.js'
 
@@ -291,9 +291,10 @@ export function buildRoomTemperatureSet(equipmentId: number, changes: Changes<20
 
 /**
  * 203 统一控制：没改的开关、温度为 -1，没改的运行模式为 0（OPERATION_MODE_NONE，见 MODE_UNCHANGED）。
- * 新风的 4 个字段（#5–#8）现在没有界面，不接受改动，恒为底板的 -1；发送边界再查一次（guard.ts FRESH_203）
+ * 新风的 4 个字段（#5–#8，独立空气系统 app_code 12 的表单才有）没改的同样是底板的 -1。取值规则见 values.ts 的 checkUnifiedValues：
+ * 批量下发在 sendUnifiedCtrls 里按目标项目的应用类型查一次，发送边界（guard.ts）不管应用类型再查一次
  */
-export function buildUnifiedCtrlSet(changes: Changes<203, (typeof FRESH_203)[number]> = {}): WriteQuery<203> {
+export function buildUnifiedCtrlSet(changes: Changes<203, never> = {}): WriteQuery<203> {
   return assemble(203, { ...changes })
 }
 
@@ -371,8 +372,13 @@ export async function writeCtrl<T extends WriteCtrlType>(type: T, project: Write
  * 批量统一控制：POST /ctrl/unified-ctrls-send（操作人由后端取登录用户，不传 user_id）。立即返回 { batch_id, total }，
  * 执行结果异步写进记录（getUnifiedCtrlsRecords）。beforeSend 同 writeCtrl：写锁 claim 放在链的最后。不重试
  */
-export async function sendUnifiedCtrls(projects: readonly WriteProject[], query: WriteQuery<203>, opts: { beforeSend?: () => boolean } = {}) {
+export async function sendUnifiedCtrls(projects: readonly (WriteProject & { programCode?: number | string | null })[], query: WriteQuery<203>, opts: { beforeSend?: () => boolean } = {}) {
   validateWriteQuery(pb.UnifiedCtrlSetQuerySchema, query)
+  // 一份指令发给全部项目：目标项目必须属于同一套表单（同一个集成项目里 app_code 相同，这里只是兜底），指令要符合这套表单
+  const forms = new Set(projects.map((p) => unifiedFormOf(p.programCode)))
+  if (forms.size > 1) throw new ApiError('write_blocked', '所选项目的应用类型不同，不能用同一份指令下发，未下发')
+  const bad = checkUnifiedValues(query, [...forms][0])
+  if (bad) throw new ApiError('write_blocked', `${bad}，未下发`)
   const body = encodeWrite('unified-ctrls-send', pb.UnifiedCtrlSetQuerySchema, query)
   return requestWrite<{ batch_id?: string; total?: number | string }>('unified-ctrls-send', projects,
     { body },

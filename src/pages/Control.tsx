@@ -2,9 +2,13 @@
 // 「最近一次执行结果」直接显示后端的执行记录（12/8 需求，docs/plan-v2.md 4.2）：进页面查当前账号最近一批；下发后按批次号轮询到
 // 没有「等待中」或满 35 秒。状态只有后端的四种：等待中、成功、失败、超时；失败和超时在状态下面显示记录里的原因。前端不读设备状态去判断结果。
 // 确认弹窗在本组件里用 useConfirm() 取（分工第 7 条）；写入口拿到的是整个 Project（见 batch.ts）。
-// app_code 为 12 时房间温度设定不可用（房间开关仍可用；8 按 1 处理，后端 12/8）。
+// 表单按 app_code 分三套（12/8 需求，docs/plan-v2.md 4.1；口径在 capabilities.ts 的 unifiedForm）：
+// - general（1、8、其他、缺失）：系统开关、运行模式（夏季、冬季、除湿、通风、制热除湿、自动）、房间开关、房间温度；
+// - nine（9）：同上，运行模式只有夏季、冬季、制热除湿、自动；
+// - air（12）：系统开关、运行模式（除湿、供热、加湿、通风）、新风机开关、控制类型、露点或湿度；没有房间开关和房间温度。
+// 用哪套看已选项目（没选时看组内项目）；已选项目不是同一套就不让下发。换了表单：不在新表单里的模式回到「不变」，不在表单里的设置清空。
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { faMagnifyingGlass, faCircleInfo, faLayerGroup, faChevronDown, faChevronUp, faPowerOff, faWandMagicSparkles, faSnowflake, faSun, faDropletSlash, faWind, faRobot, faMinus, faDoorOpen, faTemperatureHalf, faPaperPlane, faTriangleExclamation, faSpinner } from '@fortawesome/free-solid-svg-icons'
+import { faMagnifyingGlass, faCircleInfo, faLayerGroup, faChevronDown, faChevronUp, faPowerOff, faWandMagicSparkles, faSnowflake, faSun, faDropletSlash, faWind, faRobot, faMinus, faDoorOpen, faTemperatureHalf, faPaperPlane, faTriangleExclamation, faSpinner, faTemperatureArrowUp, faFire, faDroplet, faFan, faSliders } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import { Icon } from '../components/legacy'
 import { Badge } from '@/components/ui/badge'
@@ -25,6 +29,7 @@ import { isMockMode } from '../api/config'
 import { getCurrentUserId } from '../api/auth'
 import { ApiError } from '../api/errors'
 import { MODE_UNCHANGED } from '../api/ctrl'
+import { CONTROL_TYPE_DEW, CONTROL_TYPE_HUMIDITY, UNIFIED_DEW_RANGE, UNIFIED_FORM_MODES, UNIFIED_HUMIDITY_RANGE, type SetRange } from '../api/values'
 import { WRITE_RECHECK_TEXT } from '../api/http'
 import { jwtSub, readTokens } from '../api/tokens'
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '../api/gen/ctrl200_pb.js'
@@ -33,21 +38,42 @@ import { lockOf, lockVersion, subscribe as subscribeLock } from '../api/writeLoc
 import { seqNames } from '@/lib/seqNames'
 import { RANGE_HINT } from '../data/constants'
 import {
-  clampTemp, fetchLatestBatch, LOCK_BUSY_TEXT, otherAccountText, RECORD_EVERY_MS, lockTargetOf, MODE_OPTIONS, resolveTempRange, RESULT_LABEL, resultLabel, TEXT, tempAvailability, unifiedAppCode, useUnifiedBatch,
+  clampSetValue, clampTemp, fetchLatestBatch, formOf, LOCK_BUSY_TEXT, otherAccountText, RECORD_EVERY_MS, lockTargetOf, modeOptionsOf, resolveTempRange, RESULT_LABEL, resultLabel, TEXT, tempAvailability, unifiedAppCode, useUnifiedBatch,
   type RecordResult, type RecordRow, type UnifiedDraft,
 } from '../features/unified'
 
 type Tri = '开启' | '关闭' | '不变'
 type RoomTri = '全部开启' | '全部关闭' | '不变'
+/** 控制类型：露点控制、湿度控制、不变 */
+type Ctl = 'dew' | 'humidity' | 'none'
 
 const MODE_ICON: Partial<Record<Mode, [IconDefinition, string]>> = {
   [Mode.OPERATION_MODE_SUMMER]: [faSnowflake, '#0891b2'],
   [Mode.OPERATION_MODE_WINTER]: [faSun, '#f97316'],
   [Mode.OPERATION_MODE_DEHUMIDIFY]: [faDropletSlash, '#10b981'],
   [Mode.OPERATION_MODE_VENTILATION]: [faWind, '#0ea5e9'],
+  [Mode.OPERATION_MODE_HEATING_DEHUMIDIFY]: [faTemperatureArrowUp, '#ef4444'],
+  [Mode.OPERATION_MODE_HEATING]: [faFire, '#f97316'],
+  [Mode.OPERATION_MODE_HUMIDIFY]: [faDroplet, '#3b82f6'],
   [Mode.OPERATION_MODE_AUTO]: [faRobot, '#8b5cf6'],
 }
-const MODES: Array<{ value: Mode; label: string }> = [...MODE_OPTIONS, { value: MODE_UNCHANGED, label: TEXT.unchanged }]
+
+/** 露点、湿度的设定框（样式同房间温度设定）：−/+ 步进和滑块，「保持不变」时整框禁用 */
+function SetBox({ label, value, range, unit, digits, disabled, onChange }: { label: string; value: number; range: SetRange; unit: string; digits: number; disabled: boolean; onChange: (v: number) => void }) {
+  const set = (v: number) => onChange(clampSetValue(v, range))
+  return (
+    <fieldset className="temp-box" disabled={disabled} aria-disabled={disabled} style={{ margin: 0, minWidth: 0, ...(disabled ? { opacity: 0.5 } : null) }}>
+      <legend className="sr-only">{label}</legend>
+      <div className="tv">
+        <button type="button" className="round" aria-label={`降低${label}`} disabled={disabled || value <= range.min} onClick={() => set(value - range.step)}>−</button>
+        <b className="num" aria-live="polite">{value.toFixed(digits)}<small>{unit}</small></b>
+        <button type="button" className="round plus" aria-label={`升高${label}`} disabled={disabled || value >= range.max} onClick={() => set(value + range.step)}>+</button>
+      </div>
+      <Slider className="mx-[2px] mt-[18px] w-full" aria-label={label} disabled={disabled} min={range.min} max={range.max} step={range.step} value={[value]} onValueChange={([v]) => { if (!disabled) set(v) }} />
+      <div className="ticks num"><span>{range.min}{unit}</span><span>{range.max}{unit}</span></div>
+    </fieldset>
+  )
+}
 
 /** 执行记录状态的徽标颜色（认不出的状态照原值显示，灰色） */
 const RESULT_VARIANT: Record<RecordResult, 'green' | 'red' | 'orange' | 'gray'> = { pending: 'gray', success: 'green', failure: 'red', timeout: 'orange', unknown: 'gray' }
@@ -94,6 +120,13 @@ export default function Control() {
   const [roomSw, setRoomSw] = useState<RoomTri>('不变')
   const [temp, setTemp] = useState(26)
   const [keep, setKeep] = useState(true)
+  // 以下只有 air 表单（app_code 12）用
+  const [fresh, setFresh] = useState<Tri>('不变')
+  const [ctl, setCtl] = useState<Ctl>('none')
+  const [dew, setDew] = useState(15)
+  const [keepDew, setKeepDew] = useState(true)
+  const [hum, setHum] = useState(50)
+  const [keepHum, setKeepHum] = useState(true)
   const operator = recordOperator(mock, user.username)
   /**
    * 本页面这次下发是哪个账号发的：换了账号就不显示它（控制器里留着的是上一个账号的批次）
@@ -152,9 +185,25 @@ export default function Control() {
     : locks.some((x) => x.l!.owner === 'other-account') ? otherAccountText(locks.find((x) => x.l!.owner === 'other-account')!.l!)
     : `${LOCK_BUSY_TEXT}（${locks.map((x) => x.p.name).join('、')}），请稍后再下发`
 
-  // 温度设定：按 app_code（同组相同；已选项目优先，没选时看组内项目）。12 和缺失不可用，其他都可用（8 按 1，后端 12/8）（黑名单，capabilities.ts）
+  // 用哪套表单：看已选项目，没选时看组内项目（同一个集成项目里应用类型相同；万一不同，以第一个为准，并且不让一起下发）
+  const formPs = pickedP.length ? pickedP : inGroup
+  const forms = formPs.map((p) => formOf(unifiedAppCode(p.programCode, mock)))
+  const form = forms[0] ?? 'general'
+  const air = form === 'air'
+  const mixedNote = pickedP.length > 0 && new Set(forms).size > 1 ? TEXT.mixedForms : null
+  const MODES: Array<{ value: Mode; label: string }> = [...modeOptionsOf(form), { value: MODE_UNCHANGED, label: TEXT.unchanged }]
+  // 换了表单（切换集成项目、改了勾选）：当前模式不在新表单里就回到「不变」；不在新表单里的设置清空（渲染期间调整状态，不用 effect）
+  const [formWas, setFormWas] = useState(form)
+  if (formWas !== form) {
+    setFormWas(form)
+    if (mode !== MODE_UNCHANGED && !UNIFIED_FORM_MODES[form].includes(mode)) setMode(MODE_UNCHANGED)
+    if (air) { setRoomSw('不变'); setKeep(true) }
+    else { setFresh('不变'); setCtl('none'); setKeepDew(true); setKeepHum(true) }
+  }
+
+  // 温度设定（air 表单没有这一项）：app_code 缺失时不可用，其他都可用（capabilities.ts）。只看属于这套表单的项目
   const range = resolveTempRange(null)
-  const appBlock = (pickedP.length ? pickedP : inGroup).map((p) => tempAvailability(unifiedAppCode(p.programCode, mock))).find((a) => !a.enabled)
+  const appBlock = air ? undefined : formPs.filter((_p, i) => forms[i] === form).map((p) => tempAvailability(unifiedAppCode(p.programCode, mock))).find((a) => !a.enabled)
     ?? (inGroup.length ? undefined : tempAvailability(undefined))
   const tempLock: string | null = appBlock && !appBlock.enabled ? appBlock.reason : null
   // 后端 11/25 答复第 16 条：房间关着时温度设定照样生效，不会把房间打开，开启后按此温度运行——这次同时关房间就提示一句
@@ -164,16 +213,28 @@ export default function Control() {
   const setT = (v: number) => setTemp(clampTemp(v, range))
 
   const sending = run.phase === 'sending' || run.phase === 'waiting'
+  const dewOn = ctl === 'dew' && !keepDew
+  const humOn = ctl === 'humidity' && !keepHum
+  const tri = (v: Tri) => (v === '开启' ? 1 : v === '关闭' ? 0 : undefined)
+  // 只带这套表单里有的项（另一套的状态换表单时已清空，这里再按表单取一遍）
   const draft: UnifiedDraft = {
-    systemSwitch: power === '开启' ? 1 : power === '关闭' ? 0 : undefined,
+    systemSwitch: tri(power),
     systemMode: mode === MODE_UNCHANGED ? undefined : mode,
-    roomSwitch: roomSw === '全部开启' ? 1 : roomSw === '全部关闭' ? 0 : undefined,
-    roomTemp: tempOff ? undefined : temp,
+    ...(air ? {
+      freshSwitch: tri(fresh),
+      controlType: ctl === 'dew' ? CONTROL_TYPE_DEW : ctl === 'humidity' ? CONTROL_TYPE_HUMIDITY : undefined,
+      dewPoint: dewOn ? dew : undefined,
+      humiditySet: humOn ? hum : undefined,
+    } : {
+      roomSwitch: roomSw === '全部开启' ? 1 : roomSw === '全部关闭' ? 0 : undefined,
+      roomTemp: tempOff ? undefined : temp,
+    }),
   }
-  const modeLabel = MODES.find((m) => m.value === mode)!.label
+  const modeLabel = MODES.find((m) => m.value === mode)?.label ?? TEXT.unchanged
+  const ctlLabel = ctl === 'dew' ? TEXT.controlDew : ctl === 'humidity' ? TEXT.controlHumidity : TEXT.unchanged
 
   const send = async () => {
-    if (busy || lockNote) return
+    if (busy || lockNote || mixedNote) return
     if (!picked.length) return toast('请至少选择一个项目', true)
     const s = batch.prepare(picked, draft)
     if (s.phase !== 'confirming') return toast(s.errors[0] ?? TEXT.failure, true)
@@ -208,7 +269,7 @@ export default function Control() {
   return (
     <div className="page">
       <div className="page-head">
-        <div><h1>统一控制</h1><div className="sub">对同一项目组内的多个项目批量设置开关、运行模式、房间开关及温度</div></div>
+        <div><h1>统一控制</h1><div className="sub">{air ? '对同一项目组内的多个项目批量设置开关、运行模式、新风机开关及露点、湿度' : '对同一项目组内的多个项目批量设置开关、运行模式、房间开关及温度'}</div></div>
       </div>
       <div className="ctrl">
         <Card>
@@ -253,12 +314,33 @@ export default function Control() {
           <div className="sec-h"><span><Icon icon={faPowerOff} className="muted" />系统开关</span></div>
           <div className="opt3" role="group" aria-label="系统开关">{(['开启', '关闭', '不变'] as const).map((x) => opt(power, x, setPower, x, x))}</div>
           <div className="sec-h"><span><Icon icon={faWandMagicSparkles} className="muted" />运行模式</span></div>
-          <div className="modes" role="group" aria-label="运行模式" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
+          <div className="modes" role="group" aria-label="运行模式" data-form={form} style={{ gridTemplateColumns: `repeat(${MODES.length}, 1fr)` }}>
             {MODES.map((m) => {
               const [ic, c] = MODE_ICON[m.value] ?? [faMinus, '#94a3b8']
               return <button key={m.value} type="button" className={'mode' + (mode === m.value ? ' on' : '')} aria-pressed={mode === m.value} disabled={busy} onClick={() => setMode(m.value)}><Icon icon={ic} style={{ color: c }} />{m.label}</button>
             })}
           </div>
+          {air ? <>
+            <div className="sec-h"><span><Icon icon={faFan} className="muted" />{TEXT.freshSwitch}</span></div>
+            <div className="opt3" role="group" aria-label={TEXT.freshSwitch}>{(['开启', '关闭', '不变'] as const).map((x) => opt(fresh, x, setFresh, x, x))}</div>
+            <div className="sec-h"><span><Icon icon={faSliders} className="muted" />{TEXT.controlType}</span></div>
+            <div className="opt3" role="group" aria-label={TEXT.controlType}>{([['dew', TEXT.controlDew], ['humidity', TEXT.controlHumidity], ['none', TEXT.unchanged]] as const).map(([v, l]) => opt(ctl, v, setCtl, l, v))}</div>
+            {ctl === 'dew' && <>
+              <div className="sec-h">
+                <span><Icon icon={faDroplet} className="muted" />{TEXT.dewPoint}</span>
+                <label className="row muted" style={{ fontWeight: 400, fontSize: 12.5, cursor: busy ? 'not-allowed' : 'pointer' }}><Checkbox checked={keepDew} disabled={busy} onCheckedChange={(v) => setKeepDew(v === true)} />保持不变</label>
+              </div>
+              <SetBox label={TEXT.dewPoint} value={dew} range={UNIFIED_DEW_RANGE} unit="°C" digits={1} disabled={keepDew || busy} onChange={setDew} />
+            </>}
+            {ctl === 'humidity' && <>
+              <div className="sec-h">
+                <span><Icon icon={faDroplet} className="muted" />{TEXT.humiditySet}</span>
+                <label className="row muted" style={{ fontWeight: 400, fontSize: 12.5, cursor: busy ? 'not-allowed' : 'pointer' }}><Checkbox checked={keepHum} disabled={busy} onCheckedChange={(v) => setKeepHum(v === true)} />保持不变</label>
+              </div>
+              <SetBox label={TEXT.humiditySet} value={hum} range={UNIFIED_HUMIDITY_RANGE} unit="%RH" digits={0} disabled={keepHum || busy} onChange={setHum} />
+            </>}
+            <div className="cap-note" role="note" data-testid="control-type-note"><Icon icon={faCircleInfo} />{ctl === 'none' ? TEXT.controlTypeNone : ctl === 'dew' ? TEXT.controlTypeDew : TEXT.controlTypeHumidity}</div>
+          </> : <>
           <div className="sec-h"><span><Icon icon={faDoorOpen} className="muted" />房间开关</span></div>
           <div className="opt3" role="group" aria-label="房间开关">{(['全部开启', '全部关闭', '不变'] as const).map((x) => opt(roomSw, x, setRoomSw, x, x))}</div>
           <div className="sec-h">
@@ -282,6 +364,7 @@ export default function Control() {
           <div className="range-hint">{RANGE_HINT}</div>
           {tempLock && <div className="cap-note" role="note"><Icon icon={faCircleInfo} />{tempLock}{appBlock ? '，房间开关仍可下发。' : ''}</div>}
           {roomsNote && <div className="cap-note" role="note" data-testid="temp-room-note"><Icon icon={faCircleInfo} />{roomsNote}</div>}
+          </>}
         </Card>
 
         <div className="preview">
@@ -289,12 +372,20 @@ export default function Control() {
           <div className="pv-kpi"><div><span>目标项目</span><b className="num">{picked.length}<small>个</small></b></div></div>
           <div className="pv-row"><span>系统开关</span><b className={power === '不变' ? 'w' : ''}>{power}</b></div>
           <div className="pv-row"><span>运行模式</span><b className={mode === MODE_UNCHANGED ? 'w' : ''}>{modeLabel}</b></div>
-          <div className="pv-row"><span>房间开关</span><b className={roomSw === '不变' ? 'w' : ''}>{roomSw}</b></div>
-          <div className="pv-row"><span>温度设定</span><b className={'num ' + (tempOff ? 'w' : '')}>{tempOff ? '不变' : temp.toFixed(1) + '°C'}</b></div>
+          {air ? <>
+            <div className="pv-row"><span>{TEXT.freshSwitch}</span><b className={fresh === '不变' ? 'w' : ''}>{fresh}</b></div>
+            <div className="pv-row"><span>{TEXT.controlType}</span><b className={ctl === 'none' ? 'w' : ''}>{ctlLabel}</b></div>
+            {ctl === 'dew' && <div className="pv-row"><span>{TEXT.dewPoint}</span><b className={'num ' + (dewOn ? '' : 'w')}>{dewOn ? dew.toFixed(1) + '°C' : '不变'}</b></div>}
+            {ctl === 'humidity' && <div className="pv-row"><span>{TEXT.humiditySet}</span><b className={'num ' + (humOn ? '' : 'w')}>{humOn ? hum + '%RH' : '不变'}</b></div>}
+          </> : <>
+            <div className="pv-row"><span>房间开关</span><b className={roomSw === '不变' ? 'w' : ''}>{roomSw}</b></div>
+            <div className="pv-row"><span>温度设定</span><b className={'num ' + (tempOff ? 'w' : '')}>{tempOff ? '不变' : temp.toFixed(1) + '°C'}</b></div>
+          </>}
           <div className="pv-row"><span>执行方式</span><b className="w">立即执行</b></div>
           <div className="pv-warn"><Icon icon={faTriangleExclamation} /> 将覆盖所选项目内用户的本地设置，请谨慎操作。</div>
-          {lockNote && <div className="cap-note" role="note"><Icon icon={faCircleInfo} />{lockNote}</div>}
-          <button className="btn-send" onClick={send} disabled={busy || lockNote !== null}><Icon icon={sending ? faSpinner : faPaperPlane} spin={sending} />{sending ? '下发中…' : TEXT.confirmOk}</button>
+          {mixedNote && <div className="cap-note" role="note" data-testid="mixed-note" style={{ marginBottom: 10 }}><Icon icon={faCircleInfo} />{mixedNote}</div>}
+          {lockNote && <div className="cap-note" role="note" style={{ marginBottom: 10 }}><Icon icon={faCircleInfo} />{lockNote}</div>}
+          <button className="btn-send" onClick={send} disabled={busy || lockNote !== null || mixedNote !== null}><Icon icon={sending ? faSpinner : faPaperPlane} spin={sending} />{sending ? '下发中…' : TEXT.confirmOk}</button>
         </div>
       </div>
 

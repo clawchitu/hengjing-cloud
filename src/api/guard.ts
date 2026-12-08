@@ -12,7 +12,7 @@ import { fromBinary, type DescMessage } from '@bufbuild/protobuf'
 import { base64Decode, base64Encode } from '@bufbuild/protobuf/wire'
 import { getConfig, type RuntimeConfig } from './config'
 import { ApiError } from './errors'
-import { isSendableMode, UNCHANGED } from './values'
+import { checkUnifiedValues, isSendableMode, UNCHANGED, type UnifiedValues } from './values'
 import * as pb from './gen/ctrl200_pb.js'
 
 /** 写接口 → 路径（相对 apiBase） */
@@ -187,14 +187,18 @@ export const BODY_206 = Object.freeze({ off: 'CAA=', on: 'CAE=' } as const)
 
 /**
  * 203 / 批量统一控制里新风的 4 个字段（#5–#8，12/8 新增）。不控制必须显式传 -1：省略等于 0，而 0 是真实指令（关新风机、湿度控制）。
- * 现在没有任何界面改它们，所以发送边界只认 -1，漏带（解出 0）和其他值一律拒发。统一控制接入新风时（H5）再放开
+ * - 单项目 203（ctrl-203）：没有任何界面用它改这 4 项，发送边界只认 -1，漏带（解出 0）和其他值一律拒发。
+ * - 批量统一控制（unified-ctrls-send）：独立空气系统（app_code 12）的表单可以改这 4 项。发送边界拿不到项目的应用类型，
+ *   按 values.ts 的 checkUnifiedValues 查这份指令本身：取值范围、「设了露点 / 湿度必须带对应的控制类型」、新风 4 项不能和房间开关 / 温度
+ *   出现在同一份指令里、模式要和这份指令属于的表单对得上。按应用类型的那一层在 ctrl.ts 的 sendUnifiedCtrls（发送前）和 rules.ts（规则层）。
+ *   0 只能来自用户明确的选择：漏带的字段解出 0，在 ctrl.ts encodeWrite 的 assertNoImplicitZero 里拦下
  */
 export const FRESH_203 = Object.freeze(['freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const)
 
 /**
  * 发送边界的枚举检查（http.ts requestWrite 在发出前调用，直接调 requestWrite 也绕不过）：
- * 把 body（Query 的 base64，只认规范写法）按该写接口的 schema 解码：所有枚举字段必须在枚举里；203 / 批量统一控制的运行模式只能是 0（不变）或界面可选的模式，
- * 新风 4 个字段必须都是 -1（FRESH_203）。
+ * 把 body（Query 的 base64，只认规范写法）按该写接口的 schema 解码：所有枚举字段必须在枚举里；203 / 批量统一控制的运行模式只能是 0（不变）或界面可选的模式；
+ * 单项目 203 的新风 4 个字段必须都是 -1（FRESH_203），批量统一控制按 checkUnifiedValues 查。
  * body 缺失、不是字符串、为空、解不出来一律拒发；206 只认 BODY_206 的两种
  */
 export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
@@ -218,7 +222,12 @@ export function assertWriteBodyEnums(op: WriteOp, body: unknown): void {
   assertEnumsDefined(schema, decoded)
   if (op === 'ctrl-203' || op === 'unified-ctrls-send') {
     if (!isSendableMode(decoded.systemMode)) throw new ApiError('write_blocked', `运行模式 ${String(decoded.systemMode)} 不是可选的模式，未下发`)
-    const bad = FRESH_203.find((k) => decoded[k] !== UNCHANGED)
-    if (bad) throw new ApiError('write_blocked', `统一控制字段 ${bad} 为 ${String(decoded[bad])}，不控制新风必须显式传 -1，未下发`)
+    if (op === 'ctrl-203') {
+      const bad = FRESH_203.find((k) => decoded[k] !== UNCHANGED)
+      if (bad) throw new ApiError('write_blocked', `统一控制字段 ${bad} 为 ${String(decoded[bad])}，不控制新风必须显式传 -1，未下发`)
+    } else {
+      const bad = checkUnifiedValues(decoded as unknown as UnifiedValues)
+      if (bad) throw new ApiError('write_blocked', `${bad}，未下发`)
+    }
   }
 }

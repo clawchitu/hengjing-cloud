@@ -1,6 +1,7 @@
 // 统一控制（批量下发 unified-ctrls-send，Query 同 ctrl 203 UnifiedCtrlSet）的常量与文案。依据 docs/plan-v2.md 4.1–4.3、
 // docs/api/ctrl同步消息200-210.md 4.4。
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '@/api/gen/ctrl200_pb.js'
+import { CONTROL_TYPE_DEW, CONTROL_TYPE_HUMIDITY, UNIFIED_FORM_MODES, type SetRange, type UnifiedForm } from '@/api/values'
 
 /**
  * 设定温度范围（°C）。后端以后会在接口里给设定范围字段，缺失时回退到这里（负责人 11/24 09:49）。
@@ -18,15 +19,22 @@ export const SWITCH_ON = 1
 export const SWITCH_OFF = 0
 export type SwitchValue = typeof SWITCH_ON | typeof SWITCH_OFF
 
-/** 运行模式选项（不含 0「不变」）：固定 5 种，顺序和名称按后端 11/26 08:34 答复「夏季、冬季、除湿、通风、自动」；其余 9 种不再显示。
- * 按钮里不换行（S13 走查 C）；可下发集合以 src/api/values.ts 的 OPERATING_MODES 为准，两者一致由测试钉住 */
-export const MODE_OPTIONS: ReadonlyArray<{ value: Mode; label: string }> = [
-  { value: Mode.OPERATION_MODE_SUMMER, label: '夏季' },
-  { value: Mode.OPERATION_MODE_WINTER, label: '冬季' },
-  { value: Mode.OPERATION_MODE_DEHUMIDIFY, label: '除湿' },
-  { value: Mode.OPERATION_MODE_VENTILATION, label: '通风' },
-  { value: Mode.OPERATION_MODE_AUTO, label: '自动' },
-]
+/** 运行模式的名称（12/8 需求原文的叫法）。按钮里不换行（S13 走查 C）。哪套表单有哪些模式、什么顺序，在 src/api/values.ts 的 UNIFIED_FORM_MODES */
+export const MODE_LABEL: Readonly<Partial<Record<Mode, string>>> = Object.freeze({
+  [Mode.OPERATION_MODE_SUMMER]: '夏季',
+  [Mode.OPERATION_MODE_WINTER]: '冬季',
+  [Mode.OPERATION_MODE_DEHUMIDIFY]: '除湿',
+  [Mode.OPERATION_MODE_VENTILATION]: '通风',
+  [Mode.OPERATION_MODE_HEATING_DEHUMIDIFY]: '制热除湿',
+  [Mode.OPERATION_MODE_HEATING]: '供热',
+  [Mode.OPERATION_MODE_HUMIDIFY]: '加湿',
+  [Mode.OPERATION_MODE_AUTO]: '自动',
+})
+/** 一套表单的运行模式选项（不含 0「不变」），顺序同 UNIFIED_FORM_MODES */
+export const modeOptionsOf = (form: UnifiedForm): Array<{ value: Mode; label: string }> => UNIFIED_FORM_MODES[form].map((value) => ({ value, label: MODE_LABEL[value] ?? String(value) }))
+
+/** 控制类型取值（203 #6，同新风运行设置 204）：1 露点控制，0 湿度控制 */
+export type ControlTypeValue = typeof CONTROL_TYPE_DEW | typeof CONTROL_TYPE_HUMIDITY
 
 /** 页面文案。12/8 起结果只显示后端的执行记录（records.ts），这里不放任何回读、核对类的文案 */
 export const TEXT = {
@@ -35,6 +43,14 @@ export const TEXT = {
   systemMode: '运行模式',
   roomSwitch: '房间开关',
   roomTemp: '房间温度',
+  freshSwitch: '新风机开关',
+  controlType: '控制类型',
+  dewPoint: '露点设定',
+  humiditySet: '湿度设定',
+  controlDew: '露点控制',
+  controlHumidity: '湿度控制',
+  dewUnit: ' °C',
+  humidityUnit: ' %RH',
   on: '开启',
   off: '关闭',
   unchanged: '不变',
@@ -63,6 +79,19 @@ export const TEXT = {
   tempOffNote: '设置温度不会开启房间，房间开启后按此温度运行',
   badSwitch: (label: string) => `${label}取值无效`,
   badMode: '运行模式无效',
+  modeNotForApp: '该应用类型没有这个运行模式',
+  roomNotForApp: '该应用类型没有房间开关和房间温度设定',
+  freshNotForApp: '该应用类型没有新风机开关、控制类型、露点、湿度设置',
+  badControlType: '控制类型取值无效',
+  dewRange: (r: SetRange) => `露点设定须在 ${r.min}–${r.max} °C 之间、按 ${r.step} 步进`,
+  humidityRange: (r: SetRange) => `湿度设定须在 ${r.min}–${r.max} %RH 之间、按 ${r.step} 步进`,
+  controlTypeNone: '控制类型选「不变」时不下发露点和湿度；要改露点或湿度，请先选控制类型',
+  controlTypeDew: '将切到露点控制；露点设定选「保持不变」时只切换控制类型',
+  controlTypeHumidity: '将切到湿度控制；湿度设定选「保持不变」时只切换控制类型',
+  dewNeedsControl: '设置露点时，控制类型须选「露点控制」',
+  humidityNeedsControl: '设置湿度时，控制类型须选「湿度控制」',
+  /** 批量下发是一份指令发给全部项目：已选项目必须属于同一套表单（同一个集成项目里应用类型相同，这里只是兜底） */
+  mixedForms: '所选项目的应用类型不同，不能一起下发，请分开选择',
   projectChanged: '项目信息已变化，请重新确认',
   aborted: '已离开页面，未下发',
 } as const

@@ -9,6 +9,8 @@
 // 新风设置（freshAirSettings）、新风除湿机菜单和页面（freshAirPage，components/Layout.tsx 读它）。
 // 演示数据的程序编码 11/21/31 都有房间，与演示版行为一致。
 
+import { unifiedFormOf, type UnifiedForm } from '@/api/values'
+
 export const APP_CODE = {
   /** 通用版 */
   GENERAL: 1,
@@ -29,6 +31,8 @@ export interface Capabilities {
   freshAirSettings: boolean
   /** 有「新风除湿机」菜单和页面：只有 8 没有（后端 12/8）；缺失（0）照旧显示 */
   freshAirPage: boolean
+  /** 统一控制用哪套表单（12/8 需求）：12 = air，9 = nine，其余（含 8、缺失）= general。对应关系在 src/api/values.ts 的 unifiedFormOf */
+  unifiedForm: UnifiedForm
 }
 
 /** 没有房间的应用：只有 12（独立空气系统）。8 在 12/8 后端答复后改为有房间 */
@@ -51,6 +55,7 @@ export function capabilitiesOf(appCode: number | string | null | undefined): Cap
     roomTemp: rooms && code !== 0,
     freshAirSettings: code === APP_CODE.STANDALONE_AIR,
     freshAirPage: !NO_FRESH_AIR_APP_CODES.includes(code),
+    unifiedForm: unifiedFormOf(code),
   }
 }
 

@@ -21,7 +21,7 @@ import { TEXT } from './constants'
 import { LOCK_BUSY_TEXT, lockTargetOf, otherAccountText } from './lock'
 import { consoleLogger, makeEntry, type UnifiedLogger } from './log'
 import { fetchBatch, hasPending, RECORD_EVERY_MS, RECORD_FIRST_MS, RECORD_WINDOW_MS, type RecordQuery, type RecordRow } from './records'
-import { changedFields, describeQuery, validateUnified, type UnifiedContext, type UnifiedDraft } from './rules'
+import { changedFields, describeQuery, formOf, validateUnified, type UnifiedContext, type UnifiedDraft } from './rules'
 
 /** 页面传进来的项目（S6a 的 Project 直接可用） */
 export interface BatchProject {
@@ -119,6 +119,8 @@ const defaultSleep = (ms: number, signal: AbortSignal) => new Promise<void>((res
 })
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+/** 这些项目是不是同一套表单（一份指令发给全部项目，表单不同的不能一起发） */
+export const sameForm = (ps: readonly BatchProject[], mock: boolean): boolean => new Set(ps.map((p) => formOf(unifiedAppCode(p.programCode, mock)))).size <= 1
 const sameQuery = (a: WriteQuery<203>, b: WriteQuery<203>) => JSON.stringify(a) === JSON.stringify(b)
 
 export function createUnifiedBatch(deps: BatchDeps) {
@@ -170,6 +172,8 @@ export function createUnifiedBatch(deps: BatchDeps) {
       if (!sameQuery(v.query, p.query)) return { ok: false, reason: `${cur.name}：${TEXT.projectChanged}` }
       out.push(cur)
     }
+    // 刷新后应用类型变了、成了两套表单：不发
+    if (!sameForm(out, mock)) return { ok: false, reason: TEXT.mixedForms }
     return { ok: true, projects: out }
   }
 
@@ -312,6 +316,8 @@ export function createUnifiedBatch(deps: BatchDeps) {
       const uniq = [...new Set(ids)]
       if (!uniq.length) { emit({ errors: [TEXT.noProject], items: [], targets: [] }); return state }
       const list = deps.getProjects()
+      // 已选项目必须是同一套表单（只改系统开关时各套表单组装出来的指令一样，下面的逐项校验拦不住，所以单独查）
+      if (!sameForm(uniq.map((id) => list.find((x) => x.id === id)).filter((x): x is BatchProject => !!x), mock)) { emit({ errors: [TEXT.mixedForms], items: [], targets: [] }); log('blocked', { codes: ['MIXED_FORMS'] }); return state }
       const errs: Array<{ name: string; msg: string }> = []
       const targets: BatchState['targets'] = []
       let query: WriteQuery<203> | null = null

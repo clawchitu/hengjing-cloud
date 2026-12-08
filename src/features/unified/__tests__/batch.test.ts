@@ -83,7 +83,10 @@ describe('prepare：逐个项目校验，任一不过整体不下发', () => {
     ['没选项目', [], { roomSwitch: 1 }, [TEXT.noProject]],
     ['没有改动（全部项目同一条错误只显示一次）', ['p1', 'p2'], {}, [TEXT.noChanges]],
     ['有离线项目', ['p1', 'poff'], { roomSwitch: 1 }, [`离线项目：${TEXT.offline}`]],
-    ['app_code 12 不能设温度', ['p12'], { roomTemp: 24 }, [TEXT.tempDisabledByApp]],
+    ['app_code 12 没有房间温度', ['p12'], { roomTemp: 24 }, [TEXT.roomNotForApp]],
+    ['app_code 12 没有房间开关', ['p12'], { roomSwitch: 1 }, [TEXT.roomNotForApp]],
+    ['通用版没有新风设置', ['p1'], { freshSwitch: 1 }, [TEXT.freshNotForApp]],
+    ['两套表单的项目混选（只改系统开关也不行）', ['p1', 'p12'], { systemSwitch: 1 }, [TEXT.mixedForms]],
     ['项目不在列表里', ['nope'], { roomSwitch: 1 }, [TEXT.noProject]],
   ] as const)('%s → 不进确认', (_n, ids, draft, errors) => {
     const { batch, send } = setup()
@@ -353,13 +356,35 @@ describe('发送前复核：不过就整批不发', () => {
     ['有项目离线了', [P1, { ...P3, online: false }], `办公室：${TEXT.offline}`],
     ['有项目不见了', [P1], `办公室：${TEXT.projectChanged}`],
     ['项目编号变了', [P1, { ...P3, code: '999' }], `办公室：${TEXT.projectChanged}`],
-    ['app_code 变成 12（不能设温度）', [P1, { ...P3, programCode: 12 }], `办公室：${TEXT.tempDisabledByApp}`],
+    ['app_code 变成 12（没有房间开关和温度）', [P1, { ...P3, programCode: 12 }], `办公室：${TEXT.roomNotForApp}`],
   ])('%s', async (_n, fresh, reason) => {
     const h = setup({ refreshProjects: async () => fresh })
     h.batch.prepare(['p1', 'p3'], { roomSwitch: 1, roomTemp: 24 })
     expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason })
     expect(h.send).not.toHaveBeenCalled()
     expect([locked(P1), locked(P3)]).toEqual([false, false])
+  })
+  it('刷新后已选项目成了两套表单（只改系统开关，逐项校验都过）→ 不发', async () => {
+    const h = setup({ refreshProjects: async () => [P1, { ...P3, programCode: 12 }] })
+    h.batch.prepare(['p1', 'p3'], { systemSwitch: 1 })
+    expect(await h.batch.start()).toEqual({ kind: 'not-sent', reason: TEXT.mixedForms })
+    expect(h.send).not.toHaveBeenCalled()
+    expect([locked(P1), locked(P3)]).toEqual([false, false])
+  })
+  it('app_code 12 的表单：新风 4 项进确认框和发出的指令；日志只记字段名', async () => {
+    const h = setup({ replies: [{ records: [rec('p12', 2)] }] })
+    const st = h.batch.prepare(['p12'], { systemMode: 9, freshSwitch: 0, controlType: 1, dewPoint: 15.5 })
+    expect(st).toMatchObject({ phase: 'confirming', errors: [] })
+    expect(st.items).toEqual([{ label: '运行模式', value: '供热' }, { label: '新风机开关', value: '关闭' }, { label: '控制类型', value: '露点控制' }, { label: '露点设定', value: '15.5 °C' }])
+    await h.batch.start()
+    expect(h.send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: 9, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 0, controlType: 1, dewPoint: 15.5, humiditySet: -1 })
+    expect(h.logs.find((e) => e.event === 'send')?.fields).toEqual(['systemMode', 'freshDehumidifierSwitch', 'controlType', 'dewPoint'])
+    expect(JSON.stringify(h.logs)).not.toMatch(/15\.5/)
+  })
+  it('混选被拦时记一条 blocked（MIXED_FORMS）', () => {
+    const h = setup()
+    h.batch.prepare(['p1', 'p12'], { systemSwitch: 1 })
+    expect(h.logs).toEqual([expect.objectContaining({ event: 'blocked', codes: ['MIXED_FORMS'] })])
   })
   it('发给写入口的是刷新后的项目对象', async () => {
     const fresh = [{ ...P3, name: '办公室（新）' }]

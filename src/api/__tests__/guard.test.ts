@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { resolveConfig } from '../config'
-import { MODE_OPTIONS } from '@/features/unified/constants'
-import { OPERATING_MODES } from '../values'
+import { MODE_LABEL, modeOptionsOf } from '@/features/unified/constants'
+import { OPERATING_MODES, UNIFIED_FORM_MODES, type UnifiedForm } from '../values'
 import { assertNoImplicitZero, assertWriteAllowed, checkWrite, isNonCanonicalPath, isWritePath, normalizePath, WRITE_OPS } from '../guard'
 
 const TEST = resolveConfig([{ apiBase: 'https://test.cosyhome.com.cn:9443/v1' }])
@@ -167,14 +167,23 @@ describe('写消息最后防线 assertNoImplicitZero（数值字段不变 -1，0
     const given = new Set(['roomTemp', 'systemMode'])
     for (const op of ['ctrl-203', 'unified-ctrls-send'] as const) {
       for (const m of [1, 7, -2, 99, 101]) expect(() => assertNoImplicitZero(op, q(m), given), `${op} ${m}`).toThrow(/不是可选的模式/)
-      for (const o of MODE_OPTIONS) expect(() => assertNoImplicitZero(op, q(o.value), given), `${op} ${o.label}`).not.toThrow()
+      for (const m of OPERATING_MODES) expect(() => assertNoImplicitZero(op, q(m), given), `${op} ${m}`).not.toThrow()
       expect(() => assertNoImplicitZero(op, q(0), new Set(['roomTemp']))).not.toThrow()
       expect(() => assertNoImplicitZero(op, q(-1), new Set(['roomTemp']))).toThrow(/运行模式为 -1/)
     }
   })
-  it('界面的 MODE_OPTIONS 与写入口的可选模式集合 OPERATING_MODES 完全一致', () => {
-    expect(new Set(MODE_OPTIONS.map((o) => o.value))).toEqual(OPERATING_MODES)
-    expect(MODE_OPTIONS).toHaveLength(OPERATING_MODES.size)
+  it('三套表单界面上的每个模式都在写入口的可选集合 OPERATING_MODES 里，合起来就是它；每个都有名称', () => {
+    const forms = Object.keys(UNIFIED_FORM_MODES) as UnifiedForm[]
+    expect(forms.sort()).toEqual(['air', 'general', 'nine'])
+    const shown = new Set<number>()
+    for (const f of forms) for (const o of modeOptionsOf(f)) {
+      expect(OPERATING_MODES.has(o.value), `${f} ${o.label}`).toBe(true)
+      expect(o.label, `${f} ${o.value}`).toBe(MODE_LABEL[o.value])
+      expect(o.label).not.toMatch(/^\d+$/)
+      shown.add(o.value)
+    }
+    expect(shown).toEqual(OPERATING_MODES)
+    expect([...OPERATING_MODES].sort((a, b) => a - b)).toEqual([2, 3, 4, 5, 8, 9, 11, 100])
   })
   it('没有明确给出的数值为 0 → 拒发（proto3 里漏设的字段解出来就是 0）', () => {
     expect(() => assertNoImplicitZero('ctrl-201', { equipmentId: 1, temperature: 26, humidity: 0, windSpeed: -1, eco: -1, switch: -1, endModes: [] }, new Set(['equipmentId', 'temperature']))).toThrow(/humidity/)
