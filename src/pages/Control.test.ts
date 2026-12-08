@@ -788,7 +788,39 @@ describe('下发：一次请求带全部已选项目，结果照执行记录显�
     expect(formNow()).toEqual({ ...FILLED, picked: ['测试项目0829', '独立空气系统测试'] })
   })
 
-  it('后端拒绝、没有应答：已填内容保留', async () => {
+  it('发送没有应答：已填内容保留', async () => {
+    fakeClock()
+    const be = backend({ '/ctrl/unified-ctrls-send': () => json({ code: 13, message: 'internal' }, 500) })
+    await click(okIn(await prepare()))
+    await waitFor(() => expect(screen.getByTestId('unified-notice').textContent).toBe(TEXT.noReply))
+    await advance(RECORD_WINDOW_MS)
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1)
+    expect(formNow()).toEqual(FILLED)
+  })
+
+  it('没发出（确认后刷新发现项目离线）：已填内容保留', async () => {
+    let n = 0
+    const be = backend({ '/ctrl/projects': () => json({ project_entities: n++ ? PROJECTS.map((p) => (p.id === 'p1' ? { ...p, online: false } : p)) : PROJECTS }) })
+    await click(okIn(await prepare()))
+    expect(await screen.findByText(`未下发：测试项目0829：${TEXT.offline}`)).toBeTruthy()
+    expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(0)
+    expect(formNow()).toEqual(FILLED)
+  })
+
+  it('两个项目只查到一条记录且是成功（另一个项目没有记录）：不算全部成功，已填内容保留', async () => {
+    fakeClock()
+    // 后端收了两个项目，执行记录里只有 p1 的一条
+    const be = twoBackend({ '/ctrl/unified-ctrls-send': () => { db.unshift(seedRec('B1', 'p1')); return json({ batch_id: 'B1', total: 2 }) } })
+    await click(okIn(await prepare(['测试项目0829', '独立空气系统测试'])))
+    await waitFor(() => expect(be.callsTo('/ctrl/unified-ctrls-send')).toHaveLength(1))
+    for (let t = 0; t <= RECORD_WINDOW_MS; t += RECORD_EVERY_MS) await advance(RECORD_EVERY_MS)
+    await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
+    expect(resultRows().map((r) => [r[0], r[1]])).toEqual([['测试项目0829', '成功']])
+    expect(formNow()).toEqual({ ...FILLED, picked: ['测试项目0829', '独立空气系统测试'] })
+  })
+
+  it('后端拒绝：已填内容保留', async () => {
     backend({ '/ctrl/unified-ctrls-send': () => json({ code: 7, message: 'no permission' }, 403) })
     await click(okIn(await prepare()))
     expect(await screen.findByText(/^下发失败：/)).toBeTruthy()

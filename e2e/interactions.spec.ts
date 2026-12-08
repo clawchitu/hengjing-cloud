@@ -495,7 +495,10 @@ test.describe('统一控制下发', () => {
     const more = page.getByRole('button', { name: /^展开其余 \d+ 个项目/ })
     await expect(more).toHaveAttribute('aria-expanded', 'false')
     const n = await page.locator('.pick').count()
-    await more.focus()
+    // 从它前面最后一个能聚焦的元素（列表里最后一个勾选框）按一次 Tab 就到
+    await page.locator('.pick [role=checkbox]:not([disabled])').last().focus()
+    await page.keyboard.press('Tab')
+    await expect(more).toBeFocused()
     await page.keyboard.press('Enter')
     const less = page.getByRole('button', { name: /^收起/ })
     await expect(less).toHaveAttribute('aria-expanded', 'true')

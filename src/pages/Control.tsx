@@ -266,6 +266,8 @@ export default function Control() {
     // 提示只数记录里的状态，不加自己的判断
     const n = (k: RecordResult) => r.rows.filter((x) => x.result === k).length
     if (r.rows.length > 0 && n('success') === r.rows.length) {
+      // 记录条数不够（有项目还没有记录）不算全部成功：提示照旧，表单不清
+      if (r.rows.length < s.targets.length) return toast(`${RESULT_LABEL.success}（${r.rows.length} 个项目）`)
       // 这一批的执行记录全部是「成功」：把表单清回「不变」（已选项目保留）。
       // 不清的话，再点一次「确认下发」会把同一条指令原样再发一遍（12/8 走查）。
       // 失败、超时、还在等待中、没有应答、没发出、被拒：都保留已填内容，方便核对后重试
