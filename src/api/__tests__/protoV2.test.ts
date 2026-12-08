@@ -119,6 +119,33 @@ describe('SetData：整个缺失 ≠ 0', () => {
   })
 })
 
+describe('解码前的线上类型核对不误拒合法的新格式', () => {
+  const { LengthDelimited: L, Varint: V, Bit32: F, Bit64: D } = WireType
+  /** 以后可能新增的未知字段：varint、32 位、64 位、字符串、packed 数组 */
+  const unknown = (w: BinaryWriter) => w.tag(101, V).int32(1).tag(102, F).float(1).tag(103, D).double(1).tag(104, L).string('x')
+    .tag(105, L).fork().int32(1).int32(300).int32(-1).join()
+  /** 同一个嵌套字段出现两次：protobuf 规则是合并，后到的覆盖、没带的保留 */
+  const twice = (w: BinaryWriter, no: number) => {
+    w.tag(no, L).fork().tag(1, F).float(20).tag(2, F).float(16)
+    unknown(w).join()
+    return w.tag(no, L).fork().tag(1, F).float(26).tag(3, F).float(30).join()
+  }
+  const merged = { value: 26, min: 16, max: 30 }
+
+  it('200：各层带未知字段、标量和 SetData 重复出现，照常解出', () => {
+    const w = new BinaryWriter().tag(1, L).fork().tag(1, V).int64(7).tag(9, V).int32(0).tag(9, V).int32(1)
+    unknown(twice(w, 6)).join()
+    const r = decodeReply(CTRL[200].reply, base64Encode(unknown(w).finish())) as CtrlReply<200>
+    expect(r.data).toHaveLength(1)
+    expect(r.data[0]).toMatchObject({ id: 7, eco: 1, setTemp: merged })
+  })
+  it('210：同上', () => {
+    const w = new BinaryWriter().tag(1, V).int64(7).tag(2, L).string('a').tag(6, V).int32(0).tag(6, V).int32(2)
+    const r = decodeReply(CTRL[210].reply, base64Encode(unknown(twice(twice(w, 4), 5)).finish())) as CtrlReply<210>
+    expect(r).toMatchObject({ id: 7, name: 'a', windSpeed: 2, dewPoint: merged, humiditySet: merged })
+  })
+})
+
 describe('12/8 测试服真实回包（只读，期望值来自按线格式逐字段拆开的记录）', () => {
   const R210 = `/ctrl/${CTRL[210].route}`
   it('240829001 的 200：设定温度、风速取 value；房间13 的风速没编码 value，是真实的 0', () => {
