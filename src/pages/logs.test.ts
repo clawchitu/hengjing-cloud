@@ -87,7 +87,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setConfig(null) })
 
 describe('请求', () => {
-  it('POST /ctrl/operate-logs，请求体只有 page_options { page: 1, limit: 20 }，不带任何筛选参数；带令牌；不是设备写路径', async () => {
+  it('POST /ctrl/operate-logs，没搜项目时请求体只有 page_options { page: 1, limit: 20 }，不带任何筛选参数；带令牌；不是设备写路径', async () => {
     const be = backend(pageOf(3))
     await open()
     expect(logCalls(be)).toHaveLength(1)
@@ -99,7 +99,7 @@ describe('请求', () => {
 })
 
 describe('列表', () => {
-  it('五项内容：操作时间（北京时间）、操作人、对应项目（名称 + 编号）、操作内容、返回结果；没有筛选控件', async () => {
+  it('五项内容：操作时间（北京时间）、操作人、对应项目（名称 + 编号）、操作内容、返回结果；筛选控件只有项目 ID 搜索', async () => {
     backend(() => json({ total: '2', entities: [
       entity(0, { content: [
         { content: '系统开关：开', result: 1 },
@@ -128,8 +128,9 @@ describe('列表', () => {
     expect(b[2].textContent).toBe('独立空气系统测试260911001')
     expect(rows()[1].className).not.toContain('has-fail')
     expect(sub()).toBe('共 2 条')
-    // 不做筛选：页面里没有下拉、输入框、日期
-    expect(main().querySelectorAll('input, select, [role="combobox"]')).toHaveLength(0)
+    // 只有项目 ID 搜索（负责人 12/9）：一个输入框，没有下拉、日期
+    expect([...main().querySelectorAll('input, select, [role="combobox"]')].map((x) => x.getAttribute('aria-label'))).toEqual(['项目 ID'])
+    expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
     // 不显示内部 id
     expect(main().textContent).not.toContain('u9'); expect(main().textContent).not.toContain('p1')
   })
@@ -256,6 +257,98 @@ describe('分页（服务端分页，每页 20 条）', () => {
   })
 })
 
+describe('项目 ID 搜索（负责人 12/9：输入完整的项目 ID，点「搜索」）', () => {
+  const codeInput = () => screen.getByLabelText('项目 ID') as HTMLInputElement
+  const searchBtn = () => screen.getByRole('button', { name: '搜索' })
+  const listText = () => document.querySelector('.main .list-state')?.textContent ?? ''
+  /** 按 project_id 筛的假后端：p1 有 25 条 */
+  const byProject = (c: Call) => {
+    const b = c.body as { project_id?: string }
+    if (b.project_id === undefined) return pageOf(47)(c)
+    return b.project_id === 'p1' ? pageOf(25)(c) : json({})
+  }
+  const bodies = (be: ReturnType<typeof fakeBackend>) => logCalls(be).map((c) => c.body)
+
+  it('填完整编号点「搜索」：传内部 id，回到第 1 页，写「筛选出 N 条」；翻页带着它；「重置」回到不按项目查', async () => {
+    const be = backend(byProject)
+    await open()
+    await click(pageBtn('下一页'))
+    fireEvent.change(codeInput(), { target: { value: ' 240829001 ' } })
+    await click(searchBtn())
+    await waitFor(() => expect(sub()).toBe('筛选出 25 条'))
+    expect(document.querySelector('.pager')!.textContent).toContain('显示 1-20')
+    await click(pageBtn('下一页'))
+    await waitFor(() => expect(document.querySelector('.pager')!.textContent).toContain('显示 21-25'))
+    await click(screen.getByRole('button', { name: '重置' }))
+    await waitFor(() => expect(sub()).toBe('共 47 条'))
+    expect(codeInput().value).toBe('')
+    expect(document.querySelector('.pager')!.textContent).toContain('显示 1-20')
+    expect(bodies(be)).toEqual([
+      { page_options: { page: 1, limit: 20 } }, { page_options: { page: 2, limit: 20 } },
+      { page_options: { page: 1, limit: 20 }, project_id: 'p1' }, { page_options: { page: 2, limit: 20 }, project_id: 'p1' },
+      { page_options: { page: 1, limit: 20 } },
+    ])
+  })
+
+  it('回车也能查；敲字途中、离开输入框都不查；换项目时不把上一组记录留在新条件下面', async () => {
+    const gate: { open: () => void } = { open: () => {} }
+    const be = backend((c) => ((c.body as { project_id?: string }).project_id ? new Promise((r) => { gate.open = () => r(byProject(c)) }) : byProject(c)))
+    await open()
+    fireEvent.change(codeInput(), { target: { value: '2408' } })
+    fireEvent.change(codeInput(), { target: { value: '240829001' } })
+    await act(async () => { fireEvent.blur(codeInput()) })
+    await tick()
+    expect(logCalls(be)).toHaveLength(1)
+    await act(async () => { fireEvent.submit(codeInput().closest('form')!) })
+    await tick()
+    expect(rows()).toHaveLength(0)
+    expect(sub()).toBe(LOGS_TEXT.loading)
+    await act(async () => { gate.open() })
+    await waitFor(() => expect(sub()).toBe('筛选出 25 条'))
+    expect(bodies(be).at(-1)).toEqual({ page_options: { page: 1, limit: 20 }, project_id: 'p1' })
+  })
+
+  it('对不上（输错、只输了一半、不在集成项目里的项目、内部 id）：不发请求，写明没有这个项目，副标题「未查询」，没有刷新按钮', async () => {
+    const be = backend(byProject)
+    await open()
+    for (const code of ['999', '2408', '260911001', 'p1']) {
+      fireEvent.change(codeInput(), { target: { value: code } })
+      await click(searchBtn())
+      await waitFor(() => expect(listText()).toContain(`没有项目 ID 为「${code}」的项目`))
+      expect(sub()).toBe('未查询')
+      expect(rows()).toHaveLength(0)
+      expect(screen.queryByRole('button', { name: '刷新' })).toBeNull()
+    }
+    expect(bodies(be)).toEqual([{ page_options: { page: 1, limit: 20 } }])
+  })
+
+  it('这个项目没有记录：写「没有符合条件的操作日志」，不写「暂无操作日志」；× 清空回到全部', async () => {
+    const be = backend((c) => ((c.body as { project_id?: string }).project_id ? json({}) : pageOf(3)(c)))
+    await open()
+    fireEvent.change(codeInput(), { target: { value: '240829001' } })
+    await click(searchBtn())
+    await waitFor(() => expect(listText()).toContain('没有符合条件的操作日志'))
+    expect(listText()).not.toContain(LOGS_TEXT.empty)
+    expect(sub()).toBe('筛选出 0 条')
+    await click(screen.getByRole('button', { name: '清空项目 ID' }))
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    expect(sub()).toBe('共 3 条')
+    expect(bodies(be).at(-1)).toEqual({ page_options: { page: 1, limit: 20 } })
+  })
+
+  it('后端没按项目筛（混进别的项目）：按读取失败显示，不当成搜索结果', async () => {
+    backend((c) => ((c.body as { project_id?: string }).project_id ? json({ total: '2', entities: [entity(1), entity(2, { project_id: 'p2' })] }) : pageOf(3)(c)))
+    await open()
+    fireEvent.change(codeInput(), { target: { value: '240829001' } })
+    await click(searchBtn())
+    await waitFor(() => expect(document.querySelector('.main [role=alert]')?.textContent).toContain('返回了其他项目的操作日志'))
+    expect(rows()).toHaveLength(0)
+    // 出错时搜索框还在，能改条件或重置
+    expect(codeInput().value).toBe('240829001')
+    expect(screen.getByRole('button', { name: '重置' })).toBeTruthy()
+  })
+})
+
 describe('换账号', () => {
   it('停在第 2 页时换了另一个账号登录：不留旧账号的记录，重新从加载开始，只显示新账号的数据', async () => {
     let who = 'u1'
@@ -284,6 +377,28 @@ describe('换账号', () => {
     expect(after.length).toBeGreaterThan(0)
     expect(main().textContent).not.toContain('操作 21')
     expect(seen.filter((t) => t.includes('操作 21'))).toEqual([])
+  })
+  it('按项目搜着时换账号：项目 ID 清空，回到不按项目查', async () => {
+    let who = 'u1'
+    const be = fakeBackend({
+      '/auth/login': () => json({ access_token: jwt(who), refresh_token: 'R-' + who, expires_in: 7200 }),
+      '/me': () => json({ user_entity: { id: who, name: who, mobile: who === 'u1' ? '10000000001' : '10000000002' }, permission_paths: [OPERATE_LOGS_ROUTE] }),
+      '/ctrl/projects': () => json({ project_entities: [P1, P2] }),
+      '/integrated-projects': () => json({ entities: [{ id: 'g1', code: '2', name: '五恒集成项目', distributor_id: 'D1', project_ids: ['p1'] }] }),
+      '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '测试经销商' }] }),
+      '/apps': () => json({}),
+      [OPERATE_LOGS_PATH]: pageOf(3),
+    })
+    await open()
+    fireEvent.change(screen.getByLabelText('项目 ID'), { target: { value: '240829001' } })
+    await click(screen.getByRole('button', { name: '搜索' }))
+    await waitFor(() => expect(sub()).toBe('筛选出 3 条'))
+    who = 'u2'
+    await act(async () => { await signIn('u2', 'pw', true) })
+    await waitFor(() => expect(sub()).toBe('共 3 条'))
+    expect((screen.getByLabelText('项目 ID') as HTMLInputElement).value).toBe('')
+    expect(logCalls(be).at(-1)!.body).toEqual({ page_options: { page: 1, limit: 20 } })
+    expect(logCalls(be).at(-1)!.headers.Authorization).toBe(`Bearer ${jwt('u2')}`)
   })
 })
 

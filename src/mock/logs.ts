@@ -32,9 +32,10 @@ const ALL: RawOperateLog[] = Array.from({ length: 47 }, (_, i) => {
   return { id: `LOG-${String(1000 - i)}`, operate_time: String(BASE - i * 1987), ...body }
 })
 
-/** 按后端的分页方式返回一页（时间从新到旧） */
-export function mockOperateLogs(page: number, limit: number): RawOperateLogs {
+/** 按后端的分页方式返回一页（时间从新到旧）；projectId 和真实接口的 project_id 一样精确匹配，没有记录时两个字段都省略 */
+export function mockOperateLogs(page: number, limit: number, projectId: string | null = null): RawOperateLogs {
+  const list = projectId === null ? ALL : ALL.filter((l) => l.project_id === projectId)
   const start = (Math.max(1, page) - 1) * limit
-  const entities = structuredClone(ALL.slice(start, start + limit))
-  return { ...(entities.length ? { entities } : {}), total: String(ALL.length) }
+  const entities = structuredClone(list.slice(start, start + limit))
+  return { ...(entities.length ? { entities } : {}), ...(list.length ? { total: String(list.length) } : {}) }
 }

@@ -1,4 +1,4 @@
-// 列表页表格区域的加载、失败、空三种状态（.empty-fav），和超出省略、悬停看全文的单元格文字。两处故障报警用。
+// 列表页表格区域的加载、失败、空三种状态（.empty-fav），和超出省略、悬停看全文的单元格文字。两处故障报警和操作日志用。
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import { faSpinner, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
 import { Button } from '@/components/ui/button'

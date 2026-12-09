@@ -394,16 +394,34 @@ describe('主菜单故障报警：筛选', () => {
     expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
   })
 
-  it('项目 ID：离开输入框也生效；内容没变再离开不重发', async () => {
+  it('项目 ID：点「搜索」才查（离开输入框不查）；内容没变再点不重发；× 清掉输入并回到不按项目查', async () => {
     const be = backend((c) => reply(bodyOf(c).project_id === 'p2' ? [alarm('乙', 'p2')] : [alarm('甲', 'p1'), alarm('乙', 'p2')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(2))
     fireEvent.change(codeInput(), { target: { value: ' 900002 ' } })
     await act(async () => { fireEvent.blur(codeInput()) })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(be.callsTo('/device-alarms')).toHaveLength(1)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '搜索' })) })
     await waitFor(() => expect(rows().map((r) => r[1])).toEqual(['900002']))
-    await act(async () => { fireEvent.blur(codeInput()) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '搜索' })) })
     await new Promise((r) => setTimeout(r, 20))
     expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 1, project_id: 'p2' }])
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '清空项目 ID' })) })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(codeInput().value).toBe('')
+    expect(screen.queryByRole('button', { name: '清空项目 ID' })).toBeNull()
+    expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
+  })
+  it('只敲了字、还没搜索时点 ×：只清输入框，不发请求', async () => {
+    const be = backend(() => reply([alarm('1', 'p1')]))
+    await open('/alarms')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    fireEvent.change(codeInput(), { target: { value: '9000' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '清空项目 ID' })) })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(codeInput().value).toBe('')
+    expect(be.callsTo('/device-alarms')).toHaveLength(1)
   })
 
   it('换账号：筛选回到默认，项目 ID 输入框清空', async () => {
@@ -551,7 +569,7 @@ it('两个项目的项目 ID 一样：不按它筛，不发请求', async () => 
   await open('/alarms')
   await waitFor(() => expect(rows()).toHaveLength(1))
   await typeCode('900001')
-  await waitFor(() => expect(emptyText()).toContain('有 2 个项目的项目 ID 都是「900001」，无法按它筛选'))
+  await waitFor(() => expect(emptyText()).toContain('有 2 个项目的项目 ID 都是「900001」，无法按它搜索'))
   expect(be.callsTo('/device-alarms')).toHaveLength(1)
 })
 

@@ -7,9 +7,10 @@ import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { bjTime } from '@/lib/bjTime'
 import { AlarmFilters } from '../components/AlarmFilters'
+import { useProjectCode } from '../components/projectCode'
 import { Pager } from '../components/legacy'
 import { ClipText, ListEmpty, ListError, ListLoading } from '../components/ListState'
-import { useOrgScope, useProjects } from '../data/org'
+import { useProjects } from '../data/org'
 import { useSession } from '../data/session'
 import { ALARMS_FORBIDDEN_TEXT, isOngoing, PAGE_SIZE, RANGE_BLOCKED, RANGE_ERROR, timeWindow, useAlarmFilter, useAlarmList, type AlarmFilter } from '../features/alarms'
 
@@ -28,20 +29,12 @@ function AlarmsPage() {
   // 名称和编号用项目列表对（比可见组织范围全）；对不上写「未知项目」，不显示内部 id
   const projects = useProjects()
   const byId = new Map(projects.data.map((p) => [p.id, p]))
-  // 项目 ID → 内部 id：只在当前账号可见的集成项目里的项目中对，整个编号一样才算。对不上就不查询（不拿它去问接口，也就筛不到账号范围以外的项目）。
-  // 不能用上面的全量项目列表：only_integrated 和 project_id 一起传时后端不按集成项目筛（12/9 实测），传了非集成项目的 id 会查到它的报警
-  const scope = useOrgScope()
-  const hits = f.code ? scope.data.projects.filter((p) => p.code === f.code) : []
+  // 项目 ID → 内部 id：只在组织范围（集成项目里的项目）里对，对不上不查询，见 useProjectCode
+  const code = useProjectCode(f.code)
   const win = timeWindow(f, fs.today)
-  // 组织范围（集成项目 + 项目列表）这时一定已经读到了：没读到之前 OrgGate 不会把这页挂上来，所以不用另外处理「还在读 / 读取失败」
-  const block: { title: string; note?: string } | null =
-    win === 'invalid' ? { title: RANGE_BLOCKED, note: '改一下起止日期，或点「重置」' }
-      : !f.code ? null
-        : hits.length === 0 ? { title: `没有项目 ID 为「${f.code}」的项目`, note: '请输入完整的项目 ID；只能筛选当前账号可见的项目' }
-          : hits.length > 1 ? { title: `有 ${hits.length} 个项目的项目 ID 都是「${f.code}」，无法按它筛选` }
-            : null
+  const block: { title: string; note?: string } | null = win === 'invalid' ? { title: RANGE_BLOCKED, note: '改一下起止日期，或点「重置」' } : code.block
   const q = useAlarmList(
-    { projectId: hits.length === 1 ? hits[0].id : null, ongoing: f.ended === 'ongoing', window: win === 'invalid' ? null : win },
+    { projectId: code.projectId, ongoing: f.ended === 'ongoing', window: win === 'invalid' ? null : win },
     { enabled: !block },
   )
   const d = block ? undefined : q.data
