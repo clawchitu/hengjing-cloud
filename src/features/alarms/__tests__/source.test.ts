@@ -1,13 +1,13 @@
 // 报警字段映射与查询口径。假接口，不连任何真实服务。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toAlarm, toAlarmPage, type RawAlarm } from '../model'
-import { fetchAlarms, fetchOngoing } from '../source'
+import { fetchAlarmList, fetchOngoing } from '../source'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('@/api/http', async (orig) => ({ ...(await orig<object>()), request }))
 vi.mock('@/api/config', async (orig) => ({ ...(await orig<object>()), isMockMode: () => false }))
 
-interface Body { page_options: { page: number; limit: number }; project_id?: string; only_ongoing?: true }
+interface Body { page_options: { page: number; limit: number }; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
 const T = 1_790_000_000_000
 /** n 条报警，从新到旧；ended(i) 为 true 的已结束 */
 const make = (n: number, ended: (i: number) => boolean): RawAlarm[] =>
@@ -78,7 +78,53 @@ describe('当前存在的故障', () => {
 
 it('所有项目：不带项目和 only_ongoing，已结束的也在', async () => {
   backend(make(45, (i) => i % 2 === 0), true)
-  const r = await fetchAlarms(3)
+  const r = await fetchAlarmList({ projectId: null, ongoing: false, window: null }, 3)
   expect([r.page, r.rows.length, r.total]).toEqual([3, 5, 45])
   expect(bodies()).toEqual([{ page_options: { page: 3, limit: 20 } }])
+})
+
+describe('筛选参数（全部交给接口）', () => {
+  const W = { start: T - 10_000, end: T }
+  /** 假后端按测试服实测的口径筛：项目精确匹配；only_ongoing；开始时间在 [start_time, end_time]，两个都给才生效 */
+  function filtering(list: RawAlarm[]) {
+    request.mockImplementation(async (_p: string, { body }: { body: Body }) => {
+      const hit = list.filter((a) => (!body.project_id || a.project_id === body.project_id) && (!body.only_ongoing || !a.end_timestamp)
+        && (!body.start_time || !body.end_time || (Number(a.timestamp) >= body.start_time && Number(a.timestamp) <= body.end_time)))
+      const { page, limit } = body.page_options
+      return hit.length ? { device_alarm_entities: hit.slice((page - 1) * limit, page * limit), total: String(hit.length) } : {}
+    })
+  }
+  it('时间：start_time、end_time 一起传，13 位毫秒的数字；总数和分页跟着筛选走', async () => {
+    filtering(make(60, () => true)) // 每条相隔 1 秒，范围内是最新的 11 条（含两头）
+    const r = await fetchAlarmList({ projectId: null, ongoing: false, window: W }, 1)
+    expect([r.total, r.rows.length]).toEqual([11, 11])
+    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, start_time: W.start, end_time: W.end }])
+    expect(typeof bodies()[0].start_time).toBe('number')
+    expect(String(bodies()[0].start_time)).toMatch(/^\d{13}$/)
+  })
+  it('三个条件叠加：project_id + only_ongoing + 时间', async () => {
+    filtering([...make(30, (i) => i % 2 === 0), { id: 'other', project_id: 'p9', timestamp: String(T) }])
+    const r = await fetchAlarmList({ projectId: 'p1', ongoing: true, window: W }, 1)
+    expect(r.rows.map((a) => a.key)).toEqual(['a1', 'a3', 'a5', 'a7', 'a9'])
+    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, project_id: 'p1', only_ongoing: true, start_time: W.start, end_time: W.end }])
+  })
+  it('不筛的条件不带对应参数（不发 only_ongoing: false、空的 project_id、单独一个时间）', async () => {
+    filtering(make(3, () => true))
+    await fetchAlarmList({ projectId: 'p1', ongoing: false, window: null }, 1)
+    expect(Object.keys(bodies()[0]).sort()).toEqual(['page_options', 'project_id'])
+  })
+  it('筛了时间，返回里有开始时间在范围之外的：报错，不当成筛选结果；没有开始时间的不判', async () => {
+    backend(make(30, () => true), true) // 这个假后端不认时间参数
+    await expect(fetchAlarmList({ projectId: null, ongoing: false, window: W }, 1)).rejects.toThrow('时间范围之外')
+    request.mockResolvedValue({ device_alarm_entities: [{ id: 'x', project_id: 'p1' }, { id: 'y', project_id: 'p1', timestamp: String(W.start) }, { id: 'z', project_id: 'p1', timestamp: String(W.end) }], total: '3' })
+    expect((await fetchAlarmList({ projectId: null, ongoing: false, window: W }, 1)).rows).toHaveLength(3)
+  })
+  it('筛了项目（不筛未结束），返回别的项目的：报错', async () => {
+    backend(make(3, () => true), true)
+    await expect(fetchAlarmList({ projectId: 'p2', ongoing: false, window: null }, 1)).rejects.toThrow('其他项目')
+  })
+  it('筛选后一条也没有：空列表，不报错', async () => {
+    filtering(make(5, () => true))
+    expect(await fetchAlarmList({ projectId: null, ongoing: true, window: W }, 1)).toMatchObject({ rows: [], total: 0, page: 1 })
+  })
 })

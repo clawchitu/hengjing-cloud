@@ -4,7 +4,7 @@ import { ApiError } from '../api/errors'
 import type { RawAlarm, RawAlarms } from '../features/alarms/model'
 import { dealerOf, projects, type User } from './org'
 
-interface Req { page_options: { page: number; limit: number }; project_id?: string; only_ongoing?: true }
+interface Req { page_options: { page: number; limit: number }; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
 
 const MIN = 60_000
 const KINDS: Omit<RawAlarm, 'id' | 'project_id'>[] = [
@@ -40,7 +40,9 @@ export async function mockDeviceAlarms(q: Req, user: User): Promise<RawAlarms> {
   const list = ALARMS.filter((a) =>
     (user.role === 'admin' || dealerIdOf(a.project_id) === user.dealerId)
     && (!q.project_id || a.project_id === q.project_id)
-    && (!q.only_ongoing || !('end_timestamp' in a)))
+    && (!q.only_ongoing || !('end_timestamp' in a))
+    // 和测试服一样：按开始时间筛，含两头；两个都给了才生效
+    && (!q.start_time || !q.end_time || (Number(a.timestamp) >= q.start_time && Number(a.timestamp) <= q.end_time)))
   const { page, limit } = q.page_options
   return { device_alarm_entities: list.slice((page - 1) * limit, page * limit), total: String(list.length) }
 }
