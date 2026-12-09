@@ -142,11 +142,10 @@ export function readRemembered(now = Date.now()): string {
   return account
 }
 
-/** localStorage 里记的还是不是这一次保存写的（别的标签页可能已经清掉或换了账号；每个标签页的 gen 各算各的，管不到） */
+/** localStorage 里记的还是不是这一次保存写的那份（别的标签页可能已经清掉或换了账号；每个标签页的 gen 各算各的，管不到） */
 function stillMine(account: string, now: number): boolean {
   try { return localStorage.getItem(REMEMBER_KEY) === account && localStorage.getItem(REMEMBER_AT_KEY) === String(now) } catch { return false }
 }
-const sameAccount = (account: string): boolean => { try { return localStorage.getItem(REMEMBER_KEY) === account } catch { return false } }
 const nothingRemembered = (): boolean => { try { return !localStorage.getItem(REMEMBER_KEY) } catch { return true } }
 
 const bytes = (s: string) => new TextEncoder().encode(s)
@@ -225,8 +224,9 @@ export function loadRememberedPassword(account: string, now = Date.now()): Promi
       if (!(e instanceof TimeoutError)) await dropDb()
       return ''
     }
-    // 解密的这一小会儿里本标签页清过，或别的标签页去掉了勾、换了账号（它们的 gen 这里看不到，所以再看一眼 localStorage）：不给
-    if (g !== gen || !sameAccount(account)) return ''
+    // 解密的这一小会儿里本标签页清过，或别的标签页去掉了勾、换了账号、清掉后又存了一次（它们的 gen 这里看不到，
+    // 所以再看一眼 localStorage：账号和保存时间都得还是库里这一行的）：不给
+    if (g !== gen || !stillMine(account, row.at)) return ''
     heldLoaded = password
     return password
   })

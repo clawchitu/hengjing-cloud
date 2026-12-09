@@ -245,6 +245,27 @@ describe('两个标签页（各自一份内存状态，共用同一份存储）'
     expect(await loading).toBe('')
     expect(redact(`bad ${PW}`)).toBe(`bad ${PW}`) // 也没有留在内存名单里
   })
+  it.each([
+    ['清除后又用同一账号存了新密码', ACCOUNT],
+    ['换了账号保存', 'acct-2'],
+  ])('A 读取途中 B %s：A 不拿到旧密码', async (_n, accountB) => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    let release = () => {}
+    const gate = new Promise<void>((r) => { release = r })
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
+    const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...a) => { await gate; return decrypt(...a) })
+    const loading = loadRememberedPassword(ACCOUNT, T0)
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    vi.resetModules()
+    const tabB = await import('./remember')
+    await tabB.clearRemembered()
+    expect(await tabB.rememberLogin(accountB, 'pw-new-00000002', T0 + 1)).toBe(true)
+    release()
+    expect(await loading).toBe('')
+    // B 存的不受影响
+    spy.mockRestore()
+    expect(await tabB.loadRememberedPassword(accountB, T0 + 2)).toBe('pw-new-00000002')
+  })
   it('A 保存途中 B 换了账号保存：A 不覆盖 B 存的', async () => {
     const g = gateEncrypt()
     const saving = rememberLogin(ACCOUNT, PW, T0)
