@@ -472,8 +472,8 @@ tr.cur-row .bico { background: #cffafe; color: var(--primary); }
 .row-alert > td:first-child { box-shadow: inset 3px 0 0 var(--red-2); }
 /* 项目 ID 搜索（components/ProjectCodeSearch，故障报警和操作日志共用） */
 .code-search { display: flex; align-items: center; gap: 8px; }
-.code-search-box { width: 220px; }
-.code-search-clear { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-right: -4px; border-radius: 10px; color: var(--faint); }
+.code-search-box { width: 200px; }
+.code-search-clear { display: inline-flex; flex: none; padding: 0; border: 0; background: transparent; font-size: 12px; cursor: pointer; align-items: center; justify-content: center; width: 20px; height: 20px; margin-right: -4px; border-radius: 10px; color: var(--faint); }
 .code-search-clear:hover { background: var(--line-2); color: var(--text-2); }
 /* 操作日志的筛选条：和故障报警的一样，下面一条分隔线 */
 .list-filters { border-bottom: 1px solid var(--line-2); }
