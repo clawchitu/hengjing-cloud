@@ -9,6 +9,8 @@
 // - 三个条件可以叠加。
 // - only_integrated（bool，后端 12/9 口头新增，ctrl.proto 里还没有，字段号待后端给）：只返回集成项目的报警。
 //   不是筛选项：source.ts 每个请求都带 true（恒境云只管集成项目）。
+//   **和 project_id 一起传时后端不做集成项目过滤**（12/9 实测，后端确认「单 id 搜索不做过滤，前端不给这个功能就好」），
+//   所以由前端保证只传集成项目里的项目 id：项目 ID 搜索只在组织范围里对编号（components/projectCode.ts）。
 import { bjTime } from '@/lib/bjTime'
 
 export type EndedFilter = 'all' | 'ongoing'

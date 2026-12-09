@@ -1,13 +1,18 @@
 // 主菜单「操作日志」（plan-v2 N4，界面按 docs/plan-v2-界面设计.md 第 4 节）。
-// 只有列表和分页，不做筛选（负责人 12/8）；数据范围由后端按当前账号决定。服务端分页，每页 20 条，按后端返回的顺序显示。
-import { useEffect, useMemo, useState } from 'react'
-import { faClockRotateLeft, faLock, faRotateRight, faSpinner, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
+// 列表、分页，和按「项目 ID」搜索（负责人 12/9 加：输入完整的项目 ID，点「搜索」；和故障报警页同一个组件）。其他筛选不做（负责人 12/8）。
+// 数据范围由后端按当前账号决定。服务端分页，每页 20 条，按后端返回的顺序显示。
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { faClockRotateLeft, faLock, faMagnifyingGlass, faRotateRight } from '@fortawesome/free-solid-svg-icons'
 import { Icon, Pager } from '../components/legacy'
+import { ListEmpty, ListError, ListLoading } from '../components/ListState'
+import { ProjectCodeSearch } from '../components/ProjectCodeSearch'
+import { useProjectCode } from '../components/projectCode'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useProjects } from '../data/org/hooks'
+import { useSession } from '../data/session'
 import { LOGS_FORBIDDEN_TEXT, useOperateLogs } from '../features/operateLogs/hooks'
 import { LOG_FOLD_AT, LOG_PAGE_SIZE, LOGS_TEXT, type LogItem, type LogResult, type LogRow } from '../features/operateLogs/model'
 
@@ -50,8 +55,18 @@ function ItemRow({ it }: { it: LogItem }) {
 }
 
 export default function Logs() {
+  // 换账号整页重来：项目 ID、页码和结果都不沿用（外层换账号时也会重新挂载，这里是双保险）
+  const { userKey } = useSession()
+  return <LogsPage key={userKey ?? ''} />
+}
+
+function LogsPage() {
   const [page, setPage] = useState(1)
-  const logs = useOperateLogs(page)
+  // 已生效的项目 ID（用户填的编号）；'' = 不按项目查
+  const [code, setCode] = useState('')
+  const target = useProjectCode(code)
+  const block = target.block
+  const logs = useOperateLogs(page, target.projectId, { enabled: !block })
   const projects = useProjects()
   const byId = useMemo(() => new Map(projects.data.map((p) => [p.id, p])), [projects.data])
   const total = logs.data?.total ?? 0
@@ -60,6 +75,8 @@ export default function Logs() {
   const settled = logs.status === 'success' && logs.current
   // eslint-disable-next-line react-hooks/set-state-in-effect -- 页码要跟着服务端的总数收回来，只在总数变少时发生
   useEffect(() => { if (settled && page > pages) setPage(pages) }, [settled, page, pages])
+  // 换了项目 ID（包括清空、重置）：回到第 1 页
+  const search = (c: string) => { if (c !== code) { setCode(c); setPage(1) } }
 
   const head = (sub: string, action = true) => (
     <div className="page-head">
@@ -67,18 +84,32 @@ export default function Logs() {
       {action && <div className="actions"><Button onClick={logs.refetch} disabled={logs.fetching}><Icon icon={faRotateRight} spin={logs.fetching} />刷新</Button></div>}
     </div>
   )
-  const box = (icon: typeof faLock, title: string, note: string, opts: { alert?: boolean; retry?: boolean } = {}) => (
-    <Card><div className="empty-fav" role={opts.alert ? 'alert' : 'status'}><Icon icon={icon} spin={icon === faSpinner} /><b>{title}</b>{note && <small>{note}</small>}
-      {opts.retry && <Button variant="link" onClick={logs.refetch}>重试</Button>}</div></Card>
+  if (logs.status === 'forbidden') return (
+    <div className="page">{head('当前账号可见范围内的操作记录', false)}
+      <Card><div className="empty-fav" role="status"><Icon icon={faLock} /><b>{LOGS_FORBIDDEN_TEXT}</b><small>如需使用，请联系管理员开通</small></div></Card>
+    </div>
   )
 
-  if (logs.status === 'forbidden') return <div className="page">{head('当前账号可见范围内的操作记录', false)}{box(faLock, LOGS_FORBIDDEN_TEXT, '如需使用，请联系管理员开通')}</div>
-  if (logs.status === 'loading') return <div className="page">{head(LOGS_TEXT.loading, false)}{box(faSpinner, LOGS_TEXT.loading, '')}</div>
-  if (logs.status === 'error') return <div className="page">{head(LOGS_TEXT.failed)}{box(faTriangleExclamation, LOGS_TEXT.failed, logs.errorText || LOGS_TEXT.retryNote, { alert: true, retry: true })}</div>
-
   const rows = logs.data?.rows ?? []
+  const filtered = code !== ''
+  const filters = (
+    <div className="filters list-filters" role="search" aria-label="筛选操作日志">
+      <ProjectCodeSearch value={code} onSearch={search} />
+      {filtered && <Button variant="link" onClick={() => search('')}>重置</Button>}
+    </div>
+  )
+  const card = (body: ReactNode) => <Card pad={false} style={{ overflow: 'hidden' }}>{filters}{body}</Card>
+  if (block) return <div className="page">{head('未查询', false)}{card(<ListEmpty icon={faMagnifyingGlass} title={block.title} note={block.note} />)}</div>
+  if (logs.status === 'loading') return <div className="page">{head(LOGS_TEXT.loading, false)}{card(<ListLoading />)}</div>
+  if (logs.status === 'error') return <div className="page">{head(LOGS_TEXT.failed)}{card(<ListError text={logs.errorText || LOGS_TEXT.retryNote} onRetry={logs.refetch} />)}</div>
+
+  const count = `${filtered ? '筛选出' : '共'} ${total} 条`
   // 总数为 0 才是「暂无」；总数不为 0 但这一页是空的（后端少回了）照样画表格和分页，用户还能翻去别的页
-  if (!rows.length && logs.current && total === 0) return <div className="page">{head(`共 ${total} 条`)}{box(faClockRotateLeft, LOGS_TEXT.empty, LOGS_TEXT.emptyNote)}</div>
+  if (!rows.length && logs.current && total === 0) return (
+    <div className="page">{head(count)}{card(filtered
+      ? <ListEmpty icon={faMagnifyingGlass} title="没有符合条件的操作日志" note="换个项目 ID，或点「重置」看全部" />
+      : <ListEmpty icon={faClockRotateLeft} title={LOGS_TEXT.empty} note={LOGS_TEXT.emptyNote} />)}</div>
+  )
 
   // 翻页中（还在显示上一页）：表格调淡、分页禁用，不换成转圈
   const turning = !logs.current
@@ -86,8 +117,8 @@ export default function Logs() {
   const to = Math.min(page * LOG_PAGE_SIZE, total)
   return (
     <div className="page">
-      {head(`共 ${total} 条`)}
-      <Card pad={false} style={{ overflow: 'hidden' }}>
+      {head(count)}
+      {card(<>
         <Table className={`logs-table${turning ? ' dim' : ''}`} aria-busy={turning}>
           <colgroup><col style={{ width: 186 }} /><col style={{ width: 118 }} /><col style={{ width: 220 }} /><col /></colgroup>
           <TableHeader><TableRow>
@@ -101,7 +132,7 @@ export default function Logs() {
         </Table>
         <Pager total={total} page={page} size={LOG_PAGE_SIZE} onPage={setPage} disabled={turning}
           label={<>共 <b className="num" style={{ color: 'var(--text-2)' }}>{total}</b> 条，显示 <span className="num">{turning ? '…' : rows.length ? `${from}-${to}` : '0'}</span></>} />
-      </Card>
+      </>)}
     </div>
   )
 }

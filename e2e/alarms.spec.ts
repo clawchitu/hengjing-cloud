@@ -104,7 +104,7 @@ test('所有项目：筛不到、项目 ID 对不上、起晚于止，三种说�
   await page.goto('/alarms')
   await settle(page)
   await page.getByRole('textbox', { name: '项目 ID' }).fill('PRJ-10242')
-  await page.getByRole('textbox', { name: '项目 ID' }).press('Enter')
+  await page.getByRole('button', { name: '搜索' }).click()
   await settle(page)
   await pick(page, '结束状态', '结束状态：未结束')
   await expect(page.locator('.list-state')).toContainText('没有符合条件的故障报警')

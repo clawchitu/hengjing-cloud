@@ -83,6 +83,13 @@ describe('演示数据', () => {
     // 从新到旧
     expect([...rows].map((r) => r.time)).toEqual([...rows].map((r) => r.time).sort().reverse())
   })
+  it('按项目筛：project_id 精确匹配，total 跟着变；没有记录时两个字段都省略', () => {
+    const r = mockOperateLogs(1, 100, 'PRJ-10241')
+    expect(r.total).toBe('7')
+    expect(r.entities!.every((e) => e.project_id === 'PRJ-10241')).toBe(true)
+    expect(mockOperateLogs(1, 100, 'PRJ-1024')).toEqual({})
+    expect(mockOperateLogs(1, 100, null).total).toBe('47')
+  })
 })
 
 describe('pagerItems（分页按钮）', () => {
