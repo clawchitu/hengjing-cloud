@@ -93,6 +93,7 @@ test('所有项目：三项筛选叠加，条数和分页跟着变；重置回�
   await page.getByRole('button', { name: '重置' }).click()
   await settle(page)
   await expect(sub(page)).toHaveText('共 35 条')
+  await expect(page.locator('.pages .on')).toHaveText('1')
   await expect(page.getByRole('textbox', { name: '项目 ID' })).toHaveValue('')
   await expect(page.getByRole('button', { name: '重置' })).toHaveCount(0)
 })

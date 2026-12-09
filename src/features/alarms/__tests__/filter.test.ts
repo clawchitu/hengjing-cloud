@@ -48,6 +48,11 @@ describe('时间范围', () => {
     expect(w).toEqual({ start: OPEN_START, end: bjDayStart('2026-12-01')! - 1 })
     expect(OPEN_START).toBe(1)
   })
+  it('1970 年以前的开始日期（日期框改年份的中间值）：开始按 1 算，不发负数', () => {
+    expect(timeWindow(f({ range: 'custom', from: '1970-01-01', to: '2026-11-30' }), TODAY)).toEqual({ start: OPEN_START, end: bjDayStart('2026-12-01')! - 1 })
+    expect(timeWindow(f({ range: 'custom', from: '0002-12-09' }), TODAY)).toEqual({ start: OPEN_START, end: bjDayStart('2026-12-10')! - 1 })
+    expect(timeWindow(f({ range: 'custom', from: '0002-12-09', to: '0003-01-01' }), TODAY)).toBe('invalid')
+  })
   it('自定义两头都没填：不限时间', () => {
     expect(timeWindow(f({ range: 'custom' }), TODAY)).toBeNull()
   })

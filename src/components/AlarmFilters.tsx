@@ -10,6 +10,7 @@ import { ENDED_LABEL, RANGE_LABEL, type EndedFilter, type RangeKind } from '../f
 import type { AlarmFilterState } from '../features/alarms/hooks'
 import { Icon } from './legacy'
 
+const ERROR_ID = 'alarm-filter-error'
 const ENDED = Object.keys(ENDED_LABEL) as EndedFilter[]
 const RANGES = Object.keys(RANGE_LABEL) as RangeKind[]
 const endedText = (k: EndedFilter) => `结束状态：${ENDED_LABEL[k]}`
@@ -30,13 +31,13 @@ export function AlarmFilters({ state, showProject, error }: { state: AlarmFilter
       </Select>
       {f.range === 'custom' && (
         <span className="alarm-range">
-          <Input type="date" aria-label="开始日期" value={f.from} max={f.to || undefined} aria-invalid={!!error} onChange={(e) => set({ from: e.target.value })} />
+          <Input type="date" aria-label="开始日期" value={f.from} max={f.to || undefined} aria-invalid={!!error} aria-describedby={error ? ERROR_ID : undefined} onChange={(e) => set({ from: e.target.value })} />
           <span className="faint">至</span>
-          <Input type="date" aria-label="结束日期" value={f.to} min={f.from || undefined} aria-invalid={!!error} onChange={(e) => set({ to: e.target.value })} />
+          <Input type="date" aria-label="结束日期" value={f.to} min={f.from || undefined} aria-invalid={!!error} aria-describedby={error ? ERROR_ID : undefined} onChange={(e) => set({ to: e.target.value })} />
         </span>
       )}
       {!state.isDefault && <Button variant="link" onClick={state.reset}>重置</Button>}
-      {error && <span className="orange alarm-filter-error" role="alert">{error}</span>}
+      {error && <span id={ERROR_ID} className="orange alarm-filter-error" role="alert">{error}</span>}
     </div>
   )
 }

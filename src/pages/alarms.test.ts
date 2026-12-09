@@ -389,6 +389,48 @@ describe('主菜单故障报警：筛选', () => {
     expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
   })
 
+  it('条件改回原来的：也回到第 1 页（之前翻到的页码作废）', async () => {
+    const be = backend((c) => reply([alarm('1', 'p1')], bodyOf(c).only_ongoing ? 7 : 45))
+    await open('/alarms')
+    await waitFor(() => expect(sub()).toBe('共 45 条'))
+    fireEvent.click(button('2'))
+    await waitFor(() => expect(document.querySelector('.pages .on')?.textContent).toBe('2'))
+    await pick('结束状态', '结束状态：未结束')
+    await waitFor(() => expect(sub()).toBe('筛选出 7 条'))
+    await pick('结束状态', '结束状态：全部')
+    await waitFor(() => expect(sub()).toBe('共 45 条'))
+    expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 2 }, { page: 1, only_ongoing: true }, { page: 1 }])
+    expect(document.querySelector('.pages .on')?.textContent).toBe('1')
+  })
+
+  it('翻到第 2 页，填错项目 ID 再重置：回到第 1 页', async () => {
+    const be = backend(() => reply([alarm('1', 'p1')], 45))
+    await open('/alarms')
+    await waitFor(() => expect(sub()).toBe('共 45 条'))
+    fireEvent.click(button('2'))
+    await waitFor(() => expect(document.querySelector('.pages .on')?.textContent).toBe('2'))
+    await typeCode('nope')
+    await waitFor(() => expect(sub()).toBe('未查询'))
+    fireEvent.click(button('重置'))
+    // 重置后先是加载中，不拿之前第 2 页的结果垫着
+    expect([rows().length, sub()]).toEqual([0, '正在加载…'])
+    await waitFor(() => expect(sub()).toBe('共 45 条'))
+    expect(document.querySelector('.pages .on')?.textContent).toBe('1')
+    expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 2 }, { page: 1 }])
+  })
+
+  it('选了「自定义」但没填日期：等于没筛，文案和请求都按默认，不出现「重置」', async () => {
+    const be = backend(() => reply([alarm('1', 'p1')]))
+    await open('/alarms')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    await pick('开始时间', '开始时间：自定义')
+    expect(screen.getByLabelText('开始日期')).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(sub()).toBe('共 1 条')
+    expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
+    expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }])
+  })
+
   it('筛了未结束，接口却返回已结束的：按读取失败显示，不当成筛选结果', async () => {
     backend(() => reply([alarm('1', 'p1', ended())]))
     await open('/alarms')
@@ -464,4 +506,33 @@ describe('项目数据故障报警：筛选', () => {
     await waitFor(() => expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1, project_id: 'p2', only_ongoing: true }))
     expect(screen.queryByLabelText('开始日期')).toBeNull()
   })
+})
+
+it('两个项目的项目 ID 一样：不按它筛，不发请求', async () => {
+  const be = fakeBackend({
+    '/auth/login': () => json({ access_token: 'A-u1', refresh_token: 'R1', expires_in: 7200 }),
+    '/me': () => json({ user_entity: { id: 'u1', name: '测试' }, permission_paths: PATHS }),
+    '/ctrl/projects': () => json({ project_entities: [...PROJECTS, { id: 'p3', code: '900001', name: '撞号项目', app_code: '1' }] }),
+    '/integrated-projects': () => json({ entities: [{ id: 'g1', name: '集成项目', distributor_id: 'D1', project_ids: ['p1', 'p2', 'p3'] }] }),
+    '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '经销商甲' }] }),
+    '/device-alarms': () => reply([alarm('1', 'p1')]),
+  })
+  await open('/alarms')
+  await waitFor(() => expect(rows()).toHaveLength(1))
+  await typeCode('900001')
+  await waitFor(() => expect(emptyText()).toContain('有 2 个项目的项目 ID 都是「900001」，无法按它筛选'))
+  expect(be.callsTo('/device-alarms')).toHaveLength(1)
+})
+
+it('项目内：页面开着过零点，「今天」跟着换到新的一天', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.setSystemTime(Date.UTC(2026, 11, 9, 15, 59, 30)) // 北京时间 12/9 23:59:30
+  const be = backend(() => reply([]))
+  await open('/project-alarms')
+  await waitFor(() => expect(main()).toContain('当前没有未结束的故障'))
+  await pick('开始时间', '开始时间：今天')
+  const last = () => filterOf(be.callsTo('/device-alarms').at(-1)!)
+  await waitFor(() => expect(last()).toEqual({ page: 1, project_id: 'p1', only_ongoing: true, start_time: bj('2026-12-09'), end_time: bj('2026-12-09', true) }))
+  await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+  await waitFor(() => expect(last()).toEqual({ page: 1, project_id: 'p1', only_ongoing: true, start_time: bj('2026-12-10'), end_time: bj('2026-12-10', true) }))
 })

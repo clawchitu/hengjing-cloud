@@ -54,7 +54,7 @@ function AlarmsPage() {
   return (
     <div className="page">
       <div className="page-head">
-        <div><h1>故障报警</h1><div className="sub">{block ? '未查询' : d ? <>{fs.isDefault ? '共' : '筛选出'} {d.total} 条{staleText && <><span className="sep">·</span><span className="orange" role="status">{staleText}</span></>}</> : q.status === 'error' ? '加载失败' : '正在加载…'}</div></div>
+        <div><h1>故障报警</h1><div className="sub">{block ? '未查询' : waitingProjects ? '正在加载…' : d ? <>{fs.isDefault ? '共' : '筛选出'} {d.total} 条{staleText && <><span className="sep">·</span><span className="orange" role="status">{staleText}</span></>}</> : q.status === 'error' ? '加载失败' : '正在加载…'}</div></div>
       </div>
       <Card pad={false} style={{ overflow: 'hidden' }}>
         <AlarmFilters state={fs} showProject error={win === 'invalid' ? RANGE_ERROR : undefined} />

@@ -60,9 +60,12 @@ export function timeWindow(f: Pick<AlarmFilter, 'range' | 'from' | 'to'>, today:
     case '30d': return { start: t0 - 29 * DAY_MS, end: endOf(t0) }
     case 'custom': {
       if (!f.from && !f.to) return null
-      const a = f.from ? bjDayStart(f.from) : OPEN_START
-      const b = f.to ? bjDayStart(f.to) : Math.max(t0, a ?? t0)
-      if (a === null || b === null || a > endOf(b)) return 'invalid'
+      const from = f.from ? bjDayStart(f.from) : OPEN_START
+      if (from === null) return 'invalid'
+      // 1970 年以前的日期（日期框改年份时会经过 0002 这样的中间值）：不发负数，按最早算
+      const a = Math.max(from, OPEN_START)
+      const b = f.to ? bjDayStart(f.to) : Math.max(t0, a)
+      if (b === null || a > endOf(b)) return 'invalid'
       return { start: a, end: endOf(b) }
     }
   }
