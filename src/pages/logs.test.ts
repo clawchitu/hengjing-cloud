@@ -59,9 +59,11 @@ function backend(logs: Handlers[string] | null, perms: string[] = [OPERATE_LOGS_
   })
 }
 const tick = (ms = 30) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
+let qc: ReturnType<typeof createQueryClient>
 async function open() {
   await signIn('u', 'pw', true)
-  render(createElement(QueryClientProvider, { client: createQueryClient() }, createElement(AppProvider, null,
+  qc = createQueryClient()
+  render(createElement(QueryClientProvider, { client: qc }, createElement(AppProvider, null,
     createElement(MemoryRouter, { initialEntries: ['/logs'] },
       createElement(Routes, null,
         createElement(Route, { element: createElement(OrgGate, null, createElement(Layout)) },
@@ -328,6 +330,36 @@ describe('按项目筛（负责人 12/9：做成选择，和故障报警页同�
     await click(screen.getByRole('button', { name: '清除所选项目' }))
     await waitFor(() => expect(rows()).toHaveLength(3))
     expect(sub()).toBe('共 3 条')
+    expect(bodies(be).at(-1)).toEqual({ page_options: { page: 1, limit: 20 } })
+  })
+
+  it('组织范围刷新后所选项目不在了：回到全部、第 1 页，不再按它查', async () => {
+    let ids = ['p1', 'p2']
+    const be = fakeBackend({
+      '/auth/login': () => json({ access_token: jwt('u1'), refresh_token: 'R1', expires_in: 7200 }),
+      '/me': () => json({ user_entity: { id: 'u1', name: '测试', mobile: '10000000001' }, permission_paths: [OPERATE_LOGS_ROUTE] }),
+      '/ctrl/projects': () => json({ project_entities: [P1, P2] }),
+      '/integrated-projects': () => json({ entities: [{ id: 'g1', code: '2', name: '五恒集成项目', distributor_id: 'D1', project_ids: ids }] }),
+      '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '测试经销商' }] }),
+      '/apps': () => json({}),
+      [OPERATE_LOGS_PATH]: async (c) => {
+        if ((c.body as { project_id?: string }).project_id !== 'p2') return pageOf(47)(c)
+        const r = await pageOf(25)(c).json() as { entities?: Record<string, unknown>[]; total?: string }
+        return json({ ...r, entities: r.entities?.map((e) => ({ ...e, project_id: 'p2' })) })
+      },
+    })
+    await open()
+    // 选的是 p2；当前项目 p1 一直在范围里（当前项目不在了会整页换项目，那是另一回事）
+    await choose('260911001')
+    await waitFor(() => expect(sub()).toBe('筛选出 25 条'))
+    await click(pageBtn('下一页'))
+    await waitFor(() => expect(document.querySelector('.pager')!.textContent).toContain('显示 21-25'))
+    ids = ['p1']
+    await act(async () => { await qc.invalidateQueries() })
+    await waitFor(() => expect(trigger().textContent).toBe('全部项目'))
+    await waitFor(() => expect(sub()).toBe('共 47 条'))
+    expect(document.querySelector('.pager')!.textContent).toContain('显示 1-20')
+    expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
     expect(bodies(be).at(-1)).toEqual({ page_options: { page: 1, limit: 20 } })
   })
 

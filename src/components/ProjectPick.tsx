@@ -34,7 +34,8 @@ export function ProjectPick({ value, onChange }: {
   value: string
   onChange: (id: string) => void
 }) {
-  const list = useOrgScope().data.projects
+  const scope = useOrgScope()
+  const list = scope.data.projects
   const cur = value ? list.find((p) => p.id === value) : undefined
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -48,8 +49,11 @@ export function ProjectPick({ value, onChange }: {
   const valueId = useId()
   const scrolled = useRef('')
   const matched = list.filter((p) => matchProject(p, q))
-  const hits = matched.slice(0, PICK_LIMIT)
   const showAll = !q.trim()
+  // 没输入时当前项目一定在画出来的列表里（排在上限之后也挪到最前），打开时的高亮才落得到它身上
+  const first = matched.slice(0, PICK_LIMIT)
+  const hits = showAll && cur && !first.includes(cur) ? [cur, ...first.slice(0, PICK_LIMIT - 1)] : first
+  const more = matched.length - hits.length
 
   const show = () => { scrolled.current = ''; setQ(''); setHl(cur ? cur.id : ALL); setOpen(true) }
   const pick = (id: string) => { setOpen(false); if (id !== value) onChange(id) }
@@ -80,7 +84,7 @@ export function ProjectPick({ value, onChange }: {
             )}
           >
             <span id={valueId} className="min-w-0 grow truncate">
-              {cur ? <>{cur.name || '—'}<span className="project-pick-code">{cur.code}</span></> : <span className="text-faint">全部项目</span>}
+              {cur ? <>{cur.name || '—'} <span className="project-pick-code">{cur.code}</span></> : <span className="text-faint">全部项目</span>}
             </span>
           </button>
         </PopoverTrigger>
@@ -140,12 +144,19 @@ export function ProjectPick({ value, onChange }: {
                   <small className="num shrink-0 text-[11.5px] font-normal text-faint">{p.code}</small>
                 </CommandItem>
               ))}
-              {matched.length > hits.length && (
-                <div className="px-2.5 py-2 text-[12px] text-faint" role="note">还有 {matched.length - hits.length} 个项目没列出，请输入更多文字缩小范围</div>
-              )}
               <CommandEmpty className="px-2.5 py-3 text-[12.5px] text-muted-foreground">没有名称或项目 ID 包含「{q.trim()}」的项目</CommandEmpty>
               <AfterRender run={sync} />
             </CommandList>
+            <div aria-live="polite" className="shrink-0 empty:hidden">
+              {more > 0 && <div className="px-2.5 pt-2 pb-1 text-[12px] text-faint">还有 {more} 个项目没列出，请输入更多文字缩小范围</div>}
+            </div>
+            {/* 组织范围后台刷新失败：列表沿用上一份，这里说一声并给重试（第一次就读不到时 OrgGate 整页处理） */}
+            {scope.staleError && (
+              <div className="flex shrink-0 items-center gap-2 border-t border-border px-2.5 pt-2 pb-1 text-[12px] text-orange" role="status">
+                项目列表更新失败，显示的是上次读到的
+                <button type="button" className="font-medium text-primary" onClick={scope.refetch}>重试</button>
+              </div>
+            )}
           </Command>
         </PopoverContent>
       </Popover>

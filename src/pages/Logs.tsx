@@ -76,6 +76,10 @@ function LogsPage() {
   useEffect(() => { if (settled && page > pages) setPage(pages) }, [settled, page, pages])
   // 换了项目（包括 ×、「全部项目」、「重置」）：回到第 1 页
   const choose = (id: string) => { if (id !== project) { setProject(id); setPage(1) } }
+  // 组织范围刷新后所选项目不在了：清掉选择、回到第 1 页（查询本来就不会带它，见 projectScope.ts）
+  const dropped = !!project && projectId === null
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- 只在组织范围刷新、所选项目不在了时发生一次
+  useEffect(() => { if (dropped) { setProject(''); setPage(1) } }, [dropped])
 
   const head = (sub: string, action = true) => (
     <div className="page-head">

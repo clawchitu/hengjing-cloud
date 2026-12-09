@@ -57,9 +57,12 @@ function backend(alarms: (c: Call, n: number) => Response | Promise<Response>, p
     '/device-alarms': alarms,
   })
 }
+/** 当前页面用的查询缓存（测试里让组织范围重新读） */
+let qc: ReturnType<typeof createQueryClient>
 async function open(path: string) {
   await signIn('u1', 'x')
-  render(createElement(QueryClientProvider, { client: createQueryClient() }, createElement(AppProvider, null,
+  qc = createQueryClient()
+  render(createElement(QueryClientProvider, { client: qc }, createElement(AppProvider, null,
     createElement(MemoryRouter, { initialEntries: [path] }, createElement(Routes, null,
       createElement(Route, { element: createElement(Guard, null, createElement(OrgGate, null, createElement(Layout))) },
         createElement(Route, { path: '/alarms', element: createElement(Alarms) }),
@@ -339,7 +342,7 @@ describe('主菜单故障报警：筛选', () => {
     await waitFor(() => expect(rows().map((r) => r[1])).toEqual(['900002']))
     expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 1, project_id: 'p2' }])
     expect(sub()).toBe('筛选出 1 条')
-    expect(projTrigger()).toBe(screen.getByRole('button', { name: '项目 离线项目900002' }))
+    expect(projTrigger()).toBe(screen.getByRole('button', { name: '项目 离线项目 900002' }))
   })
 
   it('项目：输入没有命中写明，回车不改选择；非集成项目的编号也搜不到；Esc 关闭', async () => {
@@ -569,6 +572,63 @@ describe('项目数据故障报警：筛选', () => {
     await waitFor(() => expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1, project_id: 'p2', only_ongoing: true }))
     expect(screen.queryByLabelText('开始日期')).toBeNull()
   })
+})
+
+it('项目：组织范围刷新后所选项目不在了——不再按它查，下拉回到「全部项目」，没有「重置」，副标题写「共」', async () => {
+  let ids = ['p1', 'p2']
+  const be = fakeBackend({
+    '/auth/login': () => json({ access_token: 'A-u1', refresh_token: 'R1', expires_in: 7200 }),
+    '/me': () => json({ user_entity: { id: 'u1', name: '测试' }, permission_paths: PATHS }),
+    '/ctrl/projects': () => json({ project_entities: PROJECTS }),
+    '/integrated-projects': () => json({ entities: [{ id: 'g1', name: '集成项目', distributor_id: 'D1', project_ids: ids }] }),
+    '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '经销商甲' }] }),
+    '/device-alarms': (c) => reply(bodyOf(c).project_id ? [alarm('乙', 'p2')] : [alarm('甲', 'p1'), alarm('乙', 'p2')]),
+  })
+  await open('/alarms')
+  await waitFor(() => expect(rows()).toHaveLength(2))
+  await chooseProject('900002')
+  await waitFor(() => expect(sub()).toBe('筛选出 1 条'))
+  ids = ['p1']
+  await act(async () => { await qc.invalidateQueries() })
+  await waitFor(() => expect(projTrigger().textContent).toBe('全部项目'))
+  await waitFor(() => expect(sub()).toBe('共 2 条'))
+  expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
+  expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
+  // 之后再刷新也不会带着它查
+  const n = be.callsTo('/device-alarms').length
+  await act(async () => { await qc.invalidateQueries() })
+  await waitFor(() => expect(be.callsTo('/device-alarms').length).toBeGreaterThan(n))
+  expect(be.callsTo('/device-alarms').slice(n).every((c) => !bodyOf(c).project_id)).toBe(true)
+})
+
+it('项目很多：一次最多列 200 个并提示继续输入，输入缩小后提示消失；当前项目排在后面也列在最前；Tab 关闭、焦点回下拉', async () => {
+  const many = Array.from({ length: 230 }, (_, i) => ({ id: `m${i}`, code: String(700000 + i), name: `批量项目${i}`, app_code: '1' }))
+  fakeBackend({
+    '/auth/login': () => json({ access_token: 'A-u1', refresh_token: 'R1', expires_in: 7200 }),
+    '/me': () => json({ user_entity: { id: 'u1', name: '测试' }, permission_paths: PATHS }),
+    '/ctrl/projects': () => json({ project_entities: [...PROJECTS, ...many] }),
+    '/integrated-projects': () => json({ entities: [{ id: 'g1', name: '集成项目', distributor_id: 'D1', project_ids: ['p1', 'p2', ...many.map((p) => p.id)] }] }),
+    '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '经销商甲' }] }),
+    '/device-alarms': () => reply([alarm('1', 'p1')]),
+  })
+  await open('/alarms')
+  await waitFor(() => expect(rows()).toHaveLength(1))
+  let input = await openProjects()
+  expect(projOptions()).toHaveLength(201) // 「全部项目」+ 200
+  expect(screen.getByText('还有 32 个项目没列出，请输入更多文字缩小范围')).toBeTruthy()
+  await act(async () => { fireEvent.change(input, { target: { value: '7002' } }) })
+  expect(projOptions()).toHaveLength(30)
+  expect(screen.queryByText(/个项目没列出/)).toBeNull()
+  await act(async () => { fireEvent.change(input, { target: { value: '700229' } }) })
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+  await waitFor(() => expect(projTrigger().textContent).toContain('批量项目229'))
+  // 再打开：排在第 200 个之后的当前项目也列出来，高亮在它身上
+  input = await openProjects()
+  expect(projOptions()[1]).toBe('批量项目229700229')
+  await waitFor(() => expect(input.getAttribute('aria-activedescendant')).toBe(screen.getByRole('option', { name: '批量项目229700229' }).id))
+  await act(async () => { fireEvent.keyDown(input, { key: 'Tab' }) })
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: '可选项目' })).toBeNull())
+  await waitFor(() => expect(document.activeElement).toBe(projTrigger()))
 })
 
 it('两个项目的项目 ID 一样：下拉里各占一项（名称分得清），选哪个传哪个的内部 id', async () => {

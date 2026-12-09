@@ -1,6 +1,7 @@
 // 主菜单「故障报警」（plan-v2 N3）：所有项目的报警，服务端分页。查询在 src/features/alarms。
 // 列只放需求文档写的六项。数据范围由后端按账号限定，名下全部项目都显示（经销商账号 12/8 实测只返回自己名下的）。
 // 筛选（负责人 12/9 定）：项目（下拉选择）、结束状态（全部 / 未结束）、开始时间。全部交给接口筛，口径见 features/alarms/filter.ts。
+import { useEffect } from 'react'
 import { faMagnifyingGlass, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -29,8 +30,11 @@ function AlarmsPage() {
   // 名称和编号用项目列表对（比可见组织范围全）；对不上写「未知项目」，不显示内部 id
   const projects = useProjects()
   const byId = new Map(projects.data.map((p) => [p.id, p]))
-  // 选中的项目只从组织范围的下拉里来；不在范围里了就当没选（见 projectScope.ts）
+  // 选中的项目只从组织范围的下拉里来；组织范围刷新后它不在了：不拿它查（见 projectScope.ts），并把筛选清掉，「重置」、副标题和查询保持一致
   const projectId = useScopedProjectId(f.project)
+  const dropped = !!f.project && projectId === null
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- 只在组织范围刷新、所选项目不在了时发生一次
+  useEffect(() => { if (dropped) fs.set({ project: '' }) }, [dropped, fs])
   const win = timeWindow(f, fs.today)
   const block: { title: string; note?: string } | null = win === 'invalid' ? { title: RANGE_BLOCKED, note: '改一下起止日期，或点「重置」' } : null
   const q = useAlarmList(
