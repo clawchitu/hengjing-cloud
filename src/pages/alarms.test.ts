@@ -36,6 +36,8 @@ beforeAll(() => {
 const PROJECTS = [
   { id: 'p1', code: '900001', name: '在线项目', app_code: '1', online: true },
   { id: 'p2', code: '900002', name: '离线项目', app_code: '1' },
+  // 不在任何集成项目里
+  { id: 'p3', code: '900003', name: '非集成项目', app_code: '1' },
 ]
 const PATHS = ['/v1/ctrl/projects', '/v1/integrated-projects', '/v1/distributors', ALARMS_ROUTE]
 type Body = { page_options: { page: number; limit: number }; only_integrated?: true; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
@@ -324,10 +326,11 @@ describe('主菜单故障报警：筛选', () => {
     expect(sub()).toBe('筛选出 1 条')
   })
 
-  it('项目 ID 对不上当前账号可见的项目（输错、只输了一半、别家的项目）：不发请求，写明没有这个项目', async () => {
+  it('项目 ID 对不上当前账号可见的集成项目里的项目（输错、只输了一半、别家的项目、不在集成项目里的项目）：不发请求，写明没有这个项目', async () => {
     const be = backend(() => reply([alarm('1', 'p1')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
+    // 900003 在项目列表里、但不属于任何集成项目：只带 only_integrated 拦不住（和 project_id 一起传时后端不按集成项目筛）
     for (const code of ['9000', '900003', 'p1']) {
       await typeCode(code)
       await waitFor(() => expect(emptyText()).toContain(`没有项目 ID 为「${code}」的项目`))
