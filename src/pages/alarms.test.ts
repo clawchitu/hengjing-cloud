@@ -618,10 +618,23 @@ it('项目：组织范围后台刷新失败——列表沿用上一份，下拉�
   await openProjects()
   await waitFor(() => expect(screen.getByText('项目列表刷新失败，显示的是上次读到的')).toBeTruthy())
   expect(projOptions()).toEqual(['全部项目', '在线项目900001', '离线项目900002'])
+  // 键盘：从搜索框按 Tab 先到「重试」，回车不会去选列表里的项目
+  const input = screen.getByRole('combobox', { name: '查找项目' })
+  await waitFor(() => expect(document.activeElement).toBe(input))
+  await act(async () => { fireEvent.keyDown(input, { key: 'Tab' }) })
+  const retry = screen.getByRole('button', { name: '重试' })
+  expect(document.activeElement).toBe(retry)
+  await act(async () => { fireEvent.keyDown(retry, { key: 'Enter' }) })
+  expect(screen.getByRole('listbox', { name: '可选项目' })).toBeTruthy()
+  expect(projTrigger().textContent).toBe('全部项目')
   fail = false
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
+  // 回车在按钮上触发的是 click（浏览器行为，jsdom 不模拟，这里直接点）
+  await act(async () => { fireEvent.click(retry) })
   await waitFor(() => expect(screen.queryByText('项目列表刷新失败，显示的是上次读到的')).toBeNull())
   expect(screen.getByRole('listbox', { name: '可选项目' })).toBeTruthy()
+  // 没有「重试」时 Tab 照常关闭
+  await act(async () => { fireEvent.keyDown(input, { key: 'Tab' }) })
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: '可选项目' })).toBeNull())
 })
 
 it('项目很多：一次最多列 200 个并提示继续输入，输入缩小后提示消失；当前项目排在后面也列在最前；Tab 关闭、焦点回下拉', async () => {

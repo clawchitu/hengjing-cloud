@@ -5,7 +5,7 @@
 // - 弹层里可以输入：按名称或编号的一部分在这份列表里过滤（前端过滤，不是后端模糊查）。选中即生效，不用再点按钮。
 // - 第一项「全部项目」，选中项目后触发器右边有 ×，都回到不按项目查；页面上的「重置」同样。
 // - 键盘和读屏行为同经销商选择（DealerSelect.tsx 开头的说明）：打开后焦点在搜索框，上下键移动高亮、回车选中，
-//   Esc / Tab 关闭并把焦点还给触发器。
+//   Esc / Tab 关闭并把焦点还给触发器（列表刷新失败时，搜索框按 Tab 先到「重试」，再按 Tab 才关闭）。
 // - 组织范围读不到时页面根本不挂上来（OrgGate 显示整页的加载 / 失败和重试），所以这里不用另外处理「列表还在读 / 读取失败」；
 //   后台刷新失败时沿用上一份列表。
 import { useId, useRef, useState } from 'react'
@@ -106,7 +106,15 @@ export function ProjectPick({ value, onChange }: {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return
               // 没有键盘高亮时回车选第一条命中（没输入时是「全部项目」）
               if (e.key === 'Enter' && !hl) { e.preventDefault(); const first = showAll ? ALL : hits[0]?.id; if (first) pick(first === ALL ? '' : first) }
-              if (e.key === 'Tab') { e.preventDefault(); setOpen(false) }
+              if (e.key === 'Tab') {
+                e.preventDefault()
+                // 弹层的焦点范围（loop）也处理 Tab，会把焦点从最后一个按钮拉回第一个；Tab 由这里接管，不再往上传
+                e.stopPropagation()
+                // 刷新失败时有「重试」：从搜索框按 Tab 先到它（键盘也能重试），再按 Tab 才关闭
+                const retry = document.getElementById(contentId)?.querySelector<HTMLElement>('[data-org-retry]')
+                if (retry && !e.shiftKey && document.activeElement === inputRef.current) retry.focus()
+                else setOpen(false)
+              }
             }}
           >
             <InputGroup className="mb-1.5 shrink-0 px-2.5">
