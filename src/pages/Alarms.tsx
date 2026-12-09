@@ -11,7 +11,7 @@ import { Pager } from '../components/legacy'
 import { ClipText, ListEmpty, ListError, ListLoading } from '../components/ListState'
 import { useProjects } from '../data/org'
 import { useSession } from '../data/session'
-import { ALARMS_FORBIDDEN_TEXT, isOngoing, PAGE_SIZE, RANGE_ERROR, timeWindow, useAlarmFilter, useAlarmList, type AlarmFilter } from '../features/alarms'
+import { ALARMS_FORBIDDEN_TEXT, isOngoing, PAGE_SIZE, RANGE_BLOCKED, RANGE_ERROR, timeWindow, useAlarmFilter, useAlarmList, type AlarmFilter } from '../features/alarms'
 
 /** 这页不筛选时：所有项目、不管结没结束、不限时间 */
 const DEFAULTS: AlarmFilter = { code: '', ended: 'all', range: 'all', from: '', to: '' }
@@ -31,19 +31,18 @@ function AlarmsPage() {
   // 项目 ID → 内部 id：只在当前账号可见的项目里对，整个编号一样才算。对不上就不查询（不拿它去问接口，也就筛不到账号范围以外的项目）
   const hits = f.code ? projects.data.filter((p) => p.code === f.code) : []
   const win = timeWindow(f, fs.today)
+  // 项目列表这时一定已经读到了：没读到之前 OrgGate 不会把这页挂上来，所以不用另外处理「还在读 / 读取失败」
   const block: { title: string; note?: string } | null =
-    win === 'invalid' ? { title: RANGE_ERROR, note: '改一下起止日期，或点「重置」' }
-      : !f.code || projects.status === 'loading' ? null
-        : projects.status === 'error' ? { title: '项目列表读取失败，暂时不能按项目 ID 筛选', note: '稍后再试，或点「重置」' }
-          : hits.length === 0 ? { title: `没有项目 ID 为「${f.code}」的项目`, note: '请输入完整的项目 ID；只能筛选当前账号可见的项目' }
-            : hits.length > 1 ? { title: `有 ${hits.length} 个项目的项目 ID 都是「${f.code}」，无法按它筛选` }
-              : null
-  const waitingProjects = !!f.code && projects.status === 'loading'
+    win === 'invalid' ? { title: RANGE_BLOCKED, note: '改一下起止日期，或点「重置」' }
+      : !f.code ? null
+        : hits.length === 0 ? { title: `没有项目 ID 为「${f.code}」的项目`, note: '请输入完整的项目 ID；只能筛选当前账号可见的项目' }
+          : hits.length > 1 ? { title: `有 ${hits.length} 个项目的项目 ID 都是「${f.code}」，无法按它筛选` }
+            : null
   const q = useAlarmList(
     { projectId: hits.length === 1 ? hits[0].id : null, ongoing: f.ended === 'ongoing', window: win === 'invalid' ? null : win },
-    { enabled: !block && !waitingProjects },
+    { enabled: !block },
   )
-  const d = block || waitingProjects ? undefined : q.data
+  const d = block ? undefined : q.data
   const staleText = d && q.stale ? `更新失败，显示的是 ${bjTime(q.updatedAt).slice(11)} 的数据` : ''
   if (q.status === 'forbidden') return (
     <div className="page">
@@ -54,12 +53,12 @@ function AlarmsPage() {
   return (
     <div className="page">
       <div className="page-head">
-        <div><h1>故障报警</h1><div className="sub">{block ? '未查询' : waitingProjects ? '正在加载…' : d ? <>{fs.isDefault ? '共' : '筛选出'} {d.total} 条{staleText && <><span className="sep">·</span><span className="orange" role="status">{staleText}</span></>}</> : q.status === 'error' ? '加载失败' : '正在加载…'}</div></div>
+        <div><h1>故障报警</h1><div className="sub">{block ? '未查询' : d ? <>{fs.isDefault ? '共' : '筛选出'} {d.total} 条{staleText && <><span className="sep">·</span><span className="orange" role="status">{staleText}</span></>}</> : q.status === 'error' ? '加载失败' : '正在加载…'}</div></div>
       </div>
       <Card pad={false} style={{ overflow: 'hidden' }}>
         <AlarmFilters state={fs} showProject error={win === 'invalid' ? RANGE_ERROR : undefined} />
         {block ? <ListEmpty icon={win === 'invalid' ? faTriangleExclamation : faMagnifyingGlass} title={block.title} note={block.note} />
-          : q.status === 'error' && !waitingProjects ? <ListError text={q.errorText} onRetry={q.refetch} />
+          : q.status === 'error' ? <ListError text={q.errorText} onRetry={q.refetch} />
             : !d ? <ListLoading />
               : !d.rows.length ? (
                 q.stale ? <ListEmpty icon={faTriangleExclamation} title={`更新失败，${bjTime(q.updatedAt).slice(11)} 时没有${fs.isDefault ? '' : '符合条件的'}报警`} />

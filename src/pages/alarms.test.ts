@@ -362,6 +362,7 @@ describe('主菜单故障报警：筛选', () => {
     const n = calls().length
     await setDate('开始日期', '2026-12-05')
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('开始日期不能晚于结束日期'))
+    expect(emptyText()).toContain('日期范围有误，未查询')
     expect(rows()).toHaveLength(0)
     expect(sub()).toBe('未查询')
     await new Promise((r) => setTimeout(r, 20))
@@ -387,6 +388,31 @@ describe('主菜单故障报警：筛选', () => {
     expect(codeInput().value).toBe('')
     expect(sub()).toBe('共 1 条')
     expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
+  })
+
+  it('项目 ID：离开输入框也生效；内容没变再离开不重发', async () => {
+    const be = backend((c) => reply(bodyOf(c).project_id === 'p2' ? [alarm('乙', 'p2')] : [alarm('甲', 'p1'), alarm('乙', 'p2')]))
+    await open('/alarms')
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    fireEvent.change(codeInput(), { target: { value: ' 900002 ' } })
+    await act(async () => { fireEvent.blur(codeInput()) })
+    await waitFor(() => expect(rows().map((r) => r[1])).toEqual(['900002']))
+    await act(async () => { fireEvent.blur(codeInput()) })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 1, project_id: 'p2' }])
+  })
+
+  it('换账号：筛选回到默认，项目 ID 输入框清空', async () => {
+    const be = backend(() => reply([alarm('1', 'p1')]))
+    await open('/alarms')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    await typeCode('900001')
+    await pick('结束状态', '结束状态：未结束')
+    await waitFor(() => expect(sub()).toBe('筛选出 1 条'))
+    await act(async () => { await signIn('u2', 'x') })
+    await waitFor(() => expect(sub()).toBe('共 1 条'))
+    expect(codeInput().value).toBe('')
+    expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
   })
 
   it('条件改回原来的：也回到第 1 页（之前翻到的页码作废）', async () => {
@@ -499,6 +525,7 @@ describe('项目数据故障报警：筛选', () => {
     await setDate('开始日期', '2026-12-05')
     await setDate('结束日期', '2026-12-01')
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('开始日期不能晚于结束日期'))
+    expect(emptyText()).toContain('日期范围有误，未查询')
     const n = be.callsTo('/device-alarms').length
     await new Promise((r) => setTimeout(r, 20))
     expect(be.callsTo('/device-alarms')).toHaveLength(n)
@@ -535,4 +562,24 @@ it('项目内：页面开着过零点，「今天」跟着换到新的一天', a
   await waitFor(() => expect(last()).toEqual({ page: 1, project_id: 'p1', only_ongoing: true, start_time: bj('2026-12-09'), end_time: bj('2026-12-09', true) }))
   await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
   await waitFor(() => expect(last()).toEqual({ page: 1, project_id: 'p1', only_ongoing: true, start_time: bj('2026-12-10'), end_time: bj('2026-12-10', true) }))
+})
+
+it('项目内：改了筛选、翻了页之后，60 秒自动刷新带的还是同一组条件和页码', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.setSystemTime(NOW)
+  const be = backend((c) => {
+    const { page, limit } = bodyOf(c).page_options
+    return json({ device_alarm_entities: Array.from({ length: 25 }, (_, i) => alarm(String(i), 'p1')).slice((page - 1) * limit, page * limit), total: '25' })
+  })
+  await open('/project-alarms')
+  await waitFor(() => expect(rows()).toHaveLength(20))
+  await pick('结束状态', '结束状态：全部')
+  await waitFor(() => expect(sub()).toMatch(/全部故障 25 条/))
+  fireEvent.click(button('2'))
+  await waitFor(() => expect(rows()).toHaveLength(5))
+  const n = be.callsTo('/device-alarms').length
+  await act(async () => { await vi.advanceTimersByTimeAsync(ONGOING_POLL_MS + 100) })
+  await waitFor(() => expect(be.callsTo('/device-alarms').length).toBe(n + 1))
+  expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 2, project_id: 'p1' })
+  expect(rows()).toHaveLength(5)
 })

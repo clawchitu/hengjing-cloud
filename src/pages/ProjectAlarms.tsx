@@ -11,7 +11,7 @@ import { Pager } from '../components/legacy'
 import { ClipText, ListEmpty, ListError, ListLoading } from '../components/ListState'
 import { useCurrentProject } from '../data/org'
 import { useSession } from '../data/session'
-import { ALARMS_FORBIDDEN_TEXT, isOngoing, ONGOING_POLL_MS, PAGE_SIZE, RANGE_ERROR, timeWindow, useAlarmFilter, useAlarmList, type AlarmFilter } from '../features/alarms'
+import { ALARMS_FORBIDDEN_TEXT, isOngoing, ONGOING_POLL_MS, PAGE_SIZE, RANGE_BLOCKED, RANGE_ERROR, timeWindow, useAlarmFilter, useAlarmList, type AlarmFilter } from '../features/alarms'
 
 /** 这页不筛选时：只看未结束的、不限时间（加筛选之前这页就是这样，角标也是这个数） */
 const DEFAULTS: AlarmFilter = { code: '', ended: 'ongoing', range: 'all', from: '', to: '' }
@@ -61,7 +61,7 @@ function ProjectAlarmList({ projectId, online }: { projectId: string; online: bo
       </div>
       <Card pad={false} style={{ overflow: 'hidden' }}>
         <AlarmFilters state={fs} showProject={false} error={invalid ? RANGE_ERROR : undefined} />
-        {invalid ? <ListEmpty icon={faTriangleExclamation} title={RANGE_ERROR} note="改一下起止日期，或点「重置」" />
+        {invalid ? <ListEmpty icon={faTriangleExclamation} title={RANGE_BLOCKED} note="改一下起止日期，或点「重置」" />
           : q.status === 'error' ? <ListError text={q.errorText} onRetry={q.refetch} />
             : !d ? <ListLoading />
               : !d.rows.length ? (

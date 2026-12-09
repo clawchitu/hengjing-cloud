@@ -100,7 +100,7 @@ export function useOngoingCount(projectId: string | null): number | null {
 
 export interface AlarmFilterState {
   filter: AlarmFilter
-  /** 北京时间的今天（YYYY-MM-DD），「今天 / 近 7 天 / 近 30 天」按它算；每次改筛选时更新 */
+  /** 北京时间的今天（YYYY-MM-DD），「今天 / 近 7 天 / 近 30 天」按它算；每次改筛选时更新，页面开着时每分钟也看一次 */
   today: string
   /** 和这页的默认条件一样（没有筛选） */
   isDefault: boolean

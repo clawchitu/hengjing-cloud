@@ -25,6 +25,8 @@ export interface AlarmFilter {
 export const ENDED_LABEL: Record<EndedFilter, string> = { all: '全部', ongoing: '未结束' }
 export const RANGE_LABEL: Record<RangeKind, string> = { all: '全部', today: '今天', '7d': '近 7 天', '30d': '近 30 天', custom: '自定义' }
 export const RANGE_ERROR = '开始日期不能晚于结束日期'
+/** 起止日期有问题时表格区的说法；原因写在筛选条里（RANGE_ERROR），不重复 */
+export const RANGE_BLOCKED = '日期范围有误，未查询'
 
 export const DAY_MS = 86_400_000
 const BJ_OFFSET = 8 * 3_600_000
