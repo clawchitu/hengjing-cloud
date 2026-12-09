@@ -36,9 +36,11 @@ beforeAll(() => {
 const PROJECTS = [
   { id: 'p1', code: '900001', name: '在线项目', app_code: '1', online: true },
   { id: 'p2', code: '900002', name: '离线项目', app_code: '1' },
+  // 不在任何集成项目里
+  { id: 'p3', code: '900003', name: '非集成项目', app_code: '1' },
 ]
 const PATHS = ['/v1/ctrl/projects', '/v1/integrated-projects', '/v1/distributors', ALARMS_ROUTE]
-type Body = { page_options: { page: number; limit: number }; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
+type Body = { page_options: { page: number; limit: number }; only_integrated?: true; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
 type Alarm = Record<string, unknown>
 const bodyOf = (c: Call) => c.body as Body
 const alarm = (id: string, project_id: string, x: Alarm = {}): Alarm => ({ id, project_id, timestamp: String(Date.now() - 3_600_000), created_at: '2001-01-01', status: 1, device_info: `设备${id}`, content: `故障${id}`, ...x })
@@ -93,7 +95,7 @@ describe('主菜单故障报警', () => {
     ])
     expect([...document.querySelectorAll('tbody tr')].map((r) => r.classList.contains('row-alert'))).toEqual([true, false])
     expect(sub()).toBe('共 45 条')
-    expect(be.callsTo('/device-alarms').map(bodyOf)).toEqual([{ page_options: { page: 1, limit: 20 } }])
+    expect(be.callsTo('/device-alarms').map(bodyOf)).toEqual([{ page_options: { page: 1, limit: 20 }, only_integrated: true }])
   })
 
   it('翻页：旧表格保留、按钮禁用，新一页到了再换', async () => {
@@ -144,7 +146,7 @@ describe('项目内故障报警', () => {
     expect([...document.querySelectorAll('th')].map((x) => x.textContent)).toEqual(['设备信息', '故障详情', '开始时间'])
     expect(rows()[0]).toEqual(['设备1', '故障1', '2026-12-08 00:00:00'])
     expect(sub()).toContain('未结束的故障 1 条')
-    expect(bodyOf(be.callsTo('/device-alarms')[0])).toEqual({ page_options: { page: 1, limit: 20 }, project_id: 'p2', only_ongoing: true })
+    expect(bodyOf(be.callsTo('/device-alarms')[0])).toEqual({ page_options: { page: 1, limit: 20 }, only_integrated: true, project_id: 'p2', only_ongoing: true })
   })
 
   it('返回里混进已结束的：按读取失败显示，不列出来，也不说没有故障', async () => {
@@ -266,7 +268,8 @@ it.each(['/alarms', '/project-alarms'])('%s：停在的那页没了就退一页�
 // ---- 筛选（两页共用 components/AlarmFilters） ----
 const NOW = Date.UTC(2026, 11, 9, 4) // 北京时间 2026-12-09 12:00
 const bj = (date: string, end = false) => Date.parse(`${date}T00:00:00+08:00`) + (end ? 86_400_000 - 1 : 0)
-const filterOf = (c: Call) => { const { page_options, ...rest } = bodyOf(c); return { page: page_options.page, ...rest } }
+/** 筛选条件 + 页码；only_integrated 每个请求都必须是 true，在这里一并查掉 */
+const filterOf = (c: Call) => { const { page_options, only_integrated, ...rest } = bodyOf(c); expect(only_integrated).toBe(true); return { page: page_options.page, ...rest } }
 /** 下拉里选一项（Radix Select：键盘打开，回车选中） */
 async function pick(label: string, option: string) {
   await act(async () => { fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' }) })
@@ -323,10 +326,11 @@ describe('主菜单故障报警：筛选', () => {
     expect(sub()).toBe('筛选出 1 条')
   })
 
-  it('项目 ID 对不上当前账号可见的项目（输错、只输了一半、别家的项目）：不发请求，写明没有这个项目', async () => {
+  it('项目 ID 对不上当前账号可见的集成项目里的项目（输错、只输了一半、别家的项目、不在集成项目里的项目）：不发请求，写明没有这个项目', async () => {
     const be = backend(() => reply([alarm('1', 'p1')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
+    // 900003 在项目列表里、但不属于任何集成项目：只带 only_integrated 拦不住（和 project_id 一起传时后端不按集成项目筛）
     for (const code of ['9000', '900003', 'p1']) {
       await typeCode(code)
       await waitFor(() => expect(emptyText()).toContain(`没有项目 ID 为「${code}」的项目`))
@@ -373,7 +377,7 @@ describe('主菜单故障报警：筛选', () => {
   })
 
   it('三项叠加；筛不到写「没有符合条件的故障报警」，不写「暂无故障报警」；重置回到不筛', async () => {
-    const be = backend((c) => (Object.keys(bodyOf(c)).length > 1 ? reply([]) : reply([alarm('1', 'p1')])))
+    const be = backend((c) => (Object.keys(filterOf(c)).length > 1 ? reply([]) : reply([alarm('1', 'p1')])))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
     await typeCode('900001')
@@ -477,7 +481,7 @@ describe('项目数据故障报警：筛选', () => {
     expect(screen.queryByRole('textbox', { name: '项目 ID' })).toBeNull()
     expect(screen.getByRole('combobox', { name: '结束状态' }).textContent).toContain('结束状态：未结束')
     expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
-    expect(be.callsTo('/device-alarms').map(bodyOf)).toEqual([{ page_options: { page: 1, limit: 20 }, project_id: 'p1', only_ongoing: true }])
+    expect(be.callsTo('/device-alarms').map(bodyOf)).toEqual([{ page_options: { page: 1, limit: 20 }, only_integrated: true, project_id: 'p1', only_ongoing: true }])
     expect([...document.querySelectorAll('th')].map((x) => x.textContent)).toEqual(['设备信息', '故障详情', '开始时间'])
     expect(sub()).toMatch(/^当前项目·未结束的故障 1 条·更新于 /)
   })

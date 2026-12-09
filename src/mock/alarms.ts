@@ -4,7 +4,8 @@ import { ApiError } from '../api/errors'
 import type { RawAlarm, RawAlarms } from '../features/alarms/model'
 import { dealerOf, projects, type User } from './org'
 
-interface Req { page_options: { page: number; limit: number }; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
+// only_integrated：演示报警全都算集成项目的（PRJ-DEMO-GONE 是集成项目里的、但项目列表里对不上的项目，给「未知项目」那一行用），没有可过滤的，收下照常返回。
+interface Req { page_options: { page: number; limit: number }; only_integrated?: true; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
 
 const MIN = 60_000
 const KINDS: Omit<RawAlarm, 'id' | 'project_id'>[] = [

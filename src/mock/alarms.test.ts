@@ -27,6 +27,9 @@ describe('演示报警的筛选', () => {
     expect(r.total).toBe(String(want.length))
     expect(r.device_alarm_entities).toHaveLength(1)
   })
+  it('only_integrated：认这个参数；演示项目都属于集成项目，结果和不带一样', async () => {
+    for (const user of [admin, dealer]) expect(await all({ only_integrated: true }, user)).toEqual(await all({}, user))
+  })
   it('经销商账号：筛别家项目的 id 什么也拿不到', async () => {
     const mine = new Set((await all({}, dealer)).map((a) => a.project_id))
     const other = (await all({})).find((a) => !mine.has(a.project_id))!

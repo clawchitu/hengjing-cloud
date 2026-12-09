@@ -21,7 +21,7 @@ import { ALARMS_ROUTE, ONGOING_POLL_MS } from '../features/alarms'
 import ProjectAlarms from '../pages/ProjectAlarms'
 import Layout from './Layout'
 
-type Body = { project_id?: string; only_ongoing?: true; page_options: { page: number; limit: number } }
+type Body = { project_id?: string; only_integrated?: true; only_ongoing?: true; page_options: { page: number; limit: number } }
 type Counts = Record<string, number>
 const PATHS = ['/v1/ctrl/projects', '/v1/integrated-projects', '/v1/distributors', ALARMS_ROUTE]
 const bodyOf = (c: Call) => c.body as Body
@@ -69,13 +69,13 @@ afterEach(() => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
 })
 
-it('所有项目和当前项目各自的条数；超过 99 显示 99+；有可读名称；两个请求都带 only_ongoing', async () => {
+it('所有项目和当前项目各自的条数；超过 99 显示 99+；有可读名称；两个请求都带 only_ongoing 和 only_integrated', async () => {
   const be = backend(ongoing({ all: 120, p1: 3 }))
   await open()
   await waitFor(() => expect(badges()).toEqual(['99+', '3']))
   expect(screen.getByRole('link', { name: /^故障报警\s*当前超过 99 条故障$/ }).getAttribute('href')).toBe('/alarms')
   expect(screen.getByRole('link', { name: /^故障报警\s*当前 3 条故障$/ }).getAttribute('href')).toBe('/project-alarms')
-  expect(be.callsTo('/device-alarms').every((c) => bodyOf(c).only_ongoing)).toBe(true)
+  expect(be.callsTo('/device-alarms').every((c) => bodyOf(c).only_ongoing && bodyOf(c).only_integrated === true)).toBe(true)
 })
 
 it('正好 99 显示 99；0 不显示', async () => {
