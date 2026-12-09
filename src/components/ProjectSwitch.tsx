@@ -39,7 +39,7 @@ export function OrgHint({ text, onRetry }: { text: string; onRetry: () => void }
       <span>{text}</span>
       <button type="button" className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-primary hover:underline" onMouseDown={(e) => e.preventDefault()}
         // 在 cmdk 弹层里：回车只给这个按钮，不冒泡到列表去选高亮项
-        onKeyDown={(e) => e.stopPropagation()} onClick={onRetry}>重试</button>
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation() }} onClick={onRetry}>重试</button>
     </div>
   )
 }
