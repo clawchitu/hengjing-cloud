@@ -7,7 +7,7 @@ const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('@/api/http', async (orig) => ({ ...(await orig<object>()), request }))
 vi.mock('@/api/config', async (orig) => ({ ...(await orig<object>()), isMockMode: () => false }))
 
-interface Body { page_options: { page: number; limit: number }; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
+interface Body { page_options: { page: number; limit: number }; only_integrated?: true; project_id?: string; only_ongoing?: true; start_time?: number; end_time?: number }
 const T = 1_790_000_000_000
 /** n 条报警，从新到旧；ended(i) 为 true 的已结束 */
 const make = (n: number, ended: (i: number) => boolean): RawAlarm[] =>
@@ -46,12 +46,12 @@ describe('当前存在的故障', () => {
     const r = await fetchOngoing('p1', 2)
     expect(r).toMatchObject({ page: 2, total: 50 })
     expect(r.rows.map((a) => a.key)).toEqual(Array.from({ length: 20 }, (_, i) => `a${40 + i * 2}`))
-    expect(bodies()).toEqual([{ page_options: { page: 2, limit: 20 }, project_id: 'p1', only_ongoing: true }])
+    expect(bodies()).toEqual([{ page_options: { page: 2, limit: 20 }, only_integrated: true, project_id: 'p1', only_ongoing: true }])
   })
   it('没有故障：空列表；所有项目不带 project_id', async () => {
     backend(make(5, () => true), true)
     expect(await fetchOngoing(null, 1)).toMatchObject({ rows: [], total: 0 })
-    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, only_ongoing: true }])
+    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, only_integrated: true, only_ongoing: true }])
   })
   it('返回里有带结束时间的：报错，只请求一次', async () => {
     backend(make(120, (i) => i === 3), false)
@@ -80,7 +80,7 @@ it('所有项目：不带项目和 only_ongoing，已结束的也在', async () 
   backend(make(45, (i) => i % 2 === 0), true)
   const r = await fetchAlarmList({ projectId: null, ongoing: false, window: null }, 3)
   expect([r.page, r.rows.length, r.total]).toEqual([3, 5, 45])
-  expect(bodies()).toEqual([{ page_options: { page: 3, limit: 20 } }])
+  expect(bodies()).toEqual([{ page_options: { page: 3, limit: 20 }, only_integrated: true }])
 })
 
 describe('筛选参数（全部交给接口）', () => {
@@ -98,7 +98,7 @@ describe('筛选参数（全部交给接口）', () => {
     filtering(make(60, () => true)) // 每条相隔 1 秒，范围内是最新的 11 条（含两头）
     const r = await fetchAlarmList({ projectId: null, ongoing: false, window: W }, 1)
     expect([r.total, r.rows.length]).toEqual([11, 11])
-    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, start_time: W.start, end_time: W.end }])
+    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, only_integrated: true, start_time: W.start, end_time: W.end }])
     expect(typeof bodies()[0].start_time).toBe('number')
     expect(String(bodies()[0].start_time)).toMatch(/^\d{13}$/)
   })
@@ -106,12 +106,12 @@ describe('筛选参数（全部交给接口）', () => {
     filtering([...make(30, (i) => i % 2 === 0), { id: 'other', project_id: 'p9', timestamp: String(T) }])
     const r = await fetchAlarmList({ projectId: 'p1', ongoing: true, window: W }, 1)
     expect(r.rows.map((a) => a.key)).toEqual(['a1', 'a3', 'a5', 'a7', 'a9'])
-    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, project_id: 'p1', only_ongoing: true, start_time: W.start, end_time: W.end }])
+    expect(bodies()).toEqual([{ page_options: { page: 1, limit: 20 }, only_integrated: true, project_id: 'p1', only_ongoing: true, start_time: W.start, end_time: W.end }])
   })
   it('不筛的条件不带对应参数（不发 only_ongoing: false、空的 project_id、单独一个时间）', async () => {
     filtering(make(3, () => true))
     await fetchAlarmList({ projectId: 'p1', ongoing: false, window: null }, 1)
-    expect(Object.keys(bodies()[0]).sort()).toEqual(['page_options', 'project_id'])
+    expect(Object.keys(bodies()[0]).sort()).toEqual(['only_integrated', 'page_options', 'project_id'])
   })
   it('筛了时间，返回里有开始时间在范围之外的：报错，不当成筛选结果；没有开始时间的不判', async () => {
     backend(make(30, () => true), true) // 这个假后端不认时间参数

@@ -18,8 +18,13 @@ interface AlarmBody {
   end_time?: number
 }
 
+/**
+ * 每个报警请求都带 only_integrated: true：只要集成项目的报警（后端唐工 12/9 口头新增，bool，字段号待后端给）。
+ * 不带时非集成项目的报警也在里面（测试服 12/9 实测：平台账号 896 条里只有 158 条是集成项目的）。
+ * 恒境云只管集成项目，所以没有「不限」的用法，这里统一加，调用方不用管。
+ */
 async function fetchPage(q: AlarmBody, page: number, signal?: AbortSignal): Promise<AlarmPage> {
-  const body = { page_options: { page, limit: PAGE_SIZE }, ...q }
+  const body = { page_options: { page, limit: PAGE_SIZE }, only_integrated: true as const, ...q }
   return toAlarmPage(__HJC_MOCK__ && isMockMode() ? await mockDeviceAlarms(body, getSessionView().user) : await request<RawAlarms>('/device-alarms', { body, signal }))
 }
 

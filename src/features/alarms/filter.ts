@@ -7,6 +7,8 @@
 //   开始在范围之前、结束在范围之内的不返回。两个必须一起传：只传一个不生效（返回全部）；传 10 位的秒返回 0 条。
 //   start_time 传 0 等于没传（值为 0 的字段不会发出去），所以「不限开始」用 1。
 // - 三个条件可以叠加。
+// - only_integrated（bool，后端 12/9 口头新增，ctrl.proto 里还没有，字段号待后端给）：只返回集成项目的报警。
+//   不是筛选项：source.ts 每个请求都带 true（恒境云只管集成项目）。
 import { bjTime } from '@/lib/bjTime'
 
 export type EndedFilter = 'all' | 'ongoing'
