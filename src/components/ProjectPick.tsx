@@ -108,7 +108,7 @@ export function ProjectPick({ value, onChange }: {
               if (e.key === 'Enter' && !hl) { e.preventDefault(); const first = showAll ? ALL : hits[0]?.id; if (first) pick(first === ALL ? '' : first) }
               if (e.key === 'Tab') {
                 e.preventDefault()
-                // 弹层的焦点范围（loop）也处理 Tab，会把焦点从最后一个按钮拉回第一个；Tab 由这里接管，不再往上传
+                // Tab 由这里接管，不再往上传给弹层自带的焦点循环
                 e.stopPropagation()
                 // 刷新失败时有「重试」：从搜索框按 Tab 先到它（键盘也能重试），再按 Tab 才关闭
                 const retry = document.getElementById(contentId)?.querySelector<HTMLElement>('[data-org-retry]')
@@ -161,7 +161,8 @@ export function ProjectPick({ value, onChange }: {
             </div>
             {/* 组织范围后台刷新失败：列表沿用上一份，这里说一声并给重试（第一次就读不到时 OrgGate 整页处理）。
                 和项目切换菜单、顶栏搜索同一个提示组件 */}
-            {scope.staleError && <OrgHint text="项目列表刷新失败，显示的是上次读到的" onRetry={scope.refetch} />}
+            {/* 重试成功后提示连同按钮消失：焦点先挪回搜索框，免得掉到页面上、键盘就操作不了下拉了 */}
+            {scope.staleError && <OrgHint text="项目列表刷新失败，显示的是上次读到的" onRetry={() => { inputRef.current?.focus(); scope.refetch() }} />}
           </Command>
         </PopoverContent>
       </Popover>

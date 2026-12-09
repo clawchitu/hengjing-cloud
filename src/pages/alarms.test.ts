@@ -627,13 +627,31 @@ it('项目：组织范围后台刷新失败——列表沿用上一份，下拉�
   await act(async () => { fireEvent.keyDown(retry, { key: 'Enter' }) })
   expect(screen.getByRole('listbox', { name: '可选项目' })).toBeTruthy()
   expect(projTrigger().textContent).toBe('全部项目')
+  // 「重试」上再按 Tab 才关闭，焦点回下拉
+  await act(async () => { fireEvent.keyDown(retry, { key: 'Tab' }) })
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: '可选项目' })).toBeNull())
+  await waitFor(() => expect(document.activeElement).toBe(projTrigger()))
+  // 搜索框上按 Shift+Tab 直接关闭
+  await openProjects()
+  const input2 = screen.getByRole('combobox', { name: '查找项目' })
+  await waitFor(() => expect(document.activeElement).toBe(input2))
+  await act(async () => { fireEvent.keyDown(input2, { key: 'Tab', shiftKey: true }) })
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: '可选项目' })).toBeNull())
+  // 键盘到「重试」并重试成功：提示消失，焦点回到搜索框（不掉到页面上），接着还能打字筛选
+  await openProjects()
+  const input3 = screen.getByRole('combobox', { name: '查找项目' })
+  await waitFor(() => expect(document.activeElement).toBe(input3))
+  await act(async () => { fireEvent.keyDown(input3, { key: 'Tab' }) })
+  const retry3 = screen.getByRole('button', { name: '重试' })
+  expect(document.activeElement).toBe(retry3)
   fail = false
   // 回车在按钮上触发的是 click（浏览器行为，jsdom 不模拟，这里直接点）
-  await act(async () => { fireEvent.click(retry) })
+  await act(async () => { fireEvent.click(retry3) })
   await waitFor(() => expect(screen.queryByText('项目列表刷新失败，显示的是上次读到的')).toBeNull())
   expect(screen.getByRole('listbox', { name: '可选项目' })).toBeTruthy()
+  expect(document.activeElement).toBe(input3)
   // 没有「重试」时 Tab 照常关闭
-  await act(async () => { fireEvent.keyDown(input, { key: 'Tab' }) })
+  await act(async () => { fireEvent.keyDown(input3, { key: 'Tab' }) })
   await waitFor(() => expect(screen.queryByRole('listbox', { name: '可选项目' })).toBeNull())
 })
 
