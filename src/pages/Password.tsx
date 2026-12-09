@@ -49,8 +49,8 @@ export default function Password() {
         return
       }
     }
-    // 成功：清掉页面记住的账号名，带上账号和提示去登录页，然后退出（守卫会跳到 /login）
-    clearRemembered()
+    // 成功：清掉本机记住的账号和密码（旧密码已经没用了），带上账号和提示去登录页，然后退出（守卫会跳到 /login）
+    void clearRemembered()
     setLoginHandoff({ account: user.username, notice: PASSWORD_CHANGED_NOTICE })
     logout()
   }

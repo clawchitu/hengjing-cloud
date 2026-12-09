@@ -55,7 +55,7 @@ async function login(page: Page) {
 }
 
 test.describe('令牌存 sessionStorage（真实接口模式）', () => {
-  test('登录后令牌只在 sessionStorage；勾「记住密码」也一样，localStorage 里只多一个账号名', async ({ context, page }) => {
+  test('登录后令牌只在 sessionStorage；勾「记住密码」也一样，localStorage 里只多账号名和保存时间', async ({ context, page }) => {
     await realMode(context)
     await page.goto('/login')
     const cb = page.getByRole('checkbox', { name: '记住密码' })
@@ -71,6 +71,8 @@ test.describe('令牌存 sessionStorage（真实接口模式）', () => {
     expect(local).not.toContain('R1')
     expect(local).not.toContain('"pw"')
     expect(await page.evaluate(() => localStorage.getItem('hjc-remember-account'))).not.toBeNull()
+    expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('hjc-remember')).sort())).toEqual(['hjc-remember-account', 'hjc-remember-at'])
+    expect(await page.evaluate(() => localStorage.getItem('hjc-remember-at'))).toMatch(/^\d{13}$/)
   })
 
   test('关浏览器模拟：清空 sessionStorage 后刷新 → 登录页', async ({ context, page }) => {
