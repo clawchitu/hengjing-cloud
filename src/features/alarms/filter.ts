@@ -10,15 +10,15 @@
 // - only_integrated（bool，后端 12/9 口头新增，ctrl.proto 里还没有，字段号待后端给）：只返回集成项目的报警。
 //   不是筛选项：source.ts 每个请求都带 true（恒境云只管集成项目）。
 //   **和 project_id 一起传时后端不做集成项目过滤**（12/9 实测，后端确认「单 id 搜索不做过滤，前端不给这个功能就好」），
-//   所以由前端保证只传集成项目里的项目 id：项目 ID 搜索只在组织范围里对编号（components/projectCode.ts）。
+//   所以由前端保证只传集成项目里的项目 id：项目只能从组织范围的下拉里选（components/ProjectPick.tsx、projectScope.ts）。
 import { bjTime } from '@/lib/bjTime'
 
 export type EndedFilter = 'all' | 'ongoing'
 export type RangeKind = 'all' | 'today' | '7d' | '30d' | 'custom'
 
 export interface AlarmFilter {
-  /** 项目 ID（项目编号，如 260911001），整个编号精确匹配；空 = 不限。只有主菜单那页用 */
-  code: string
+  /** 选中的项目（内部 id，从组织范围的下拉里选）；空 = 不限。只有主菜单那页用 */
+  project: string
   ended: EndedFilter
   range: RangeKind
   /** 自定义起止日期，北京时间 YYYY-MM-DD，含当天；可以只填一头 */
@@ -77,7 +77,7 @@ export function timeWindow(f: Pick<AlarmFilter, 'range' | 'from' | 'to'>, today:
   }
 }
 
-/** 发给接口的查询条件。projectId 是内部 id（由项目 ID 在当前账号可见的项目里对出来，或项目内页面固定为当前项目） */
+/** 发给接口的查询条件。projectId 是内部 id（主菜单页从组织范围的下拉里选，或项目内页面固定为当前项目） */
 export interface AlarmQuery {
   projectId: string | null
   ongoing: boolean

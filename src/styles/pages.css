@@ -470,11 +470,11 @@ tr.cur-row .bico { background: #cffafe; color: var(--primary); }
 .list-table .c-text { white-space: normal; overflow-wrap: anywhere; }
 .clip { display: block; overflow: hidden; text-overflow: ellipsis; }
 .row-alert > td:first-child { box-shadow: inset 3px 0 0 var(--red-2); }
-/* 项目 ID 搜索（components/ProjectCodeSearch，故障报警和操作日志共用） */
-.code-search { display: flex; align-items: center; gap: 8px; }
-.code-search-box { width: 200px; }
-.code-search-clear { display: inline-flex; flex: none; padding: 0; border: 0; background: transparent; font-size: 12px; cursor: pointer; align-items: center; justify-content: center; width: 20px; height: 20px; margin-right: -4px; border-radius: 10px; color: var(--faint); }
-.code-search-clear:hover { background: var(--line-2); color: var(--text-2); }
+/* 项目筛选（components/ProjectPick，故障报警和操作日志共用）：触发器同下拉的样子，选中后右边多一个 × */
+.project-pick { position: relative; width: 240px; }
+.project-pick-code { margin-left: 8px; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.project-pick-clear { position: absolute; right: 28px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--faint); font-size: 12px; cursor: pointer; }
+.project-pick-clear:hover { background: var(--line-2); color: var(--text-2); }
 /* 操作日志的筛选条：和故障报警的一样，下面一条分隔线 */
 .list-filters { border-bottom: 1px solid var(--line-2); }
 /* 故障报警的筛选条（.filters 的基础上）：放不下就换行。整站最窄 1280（body 的 min-width），不另写手机样式 */

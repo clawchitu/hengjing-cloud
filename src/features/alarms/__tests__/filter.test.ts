@@ -4,7 +4,7 @@ import { bjTime } from '@/lib/bjTime'
 import { bjDate, bjDayStart, DAY_MS, OPEN_START, timeWindow, type AlarmFilter } from '../filter'
 
 const TODAY = '2026-12-09'
-const f = (x: Partial<AlarmFilter>): AlarmFilter => ({ code: '', ended: 'all', range: 'all', from: '', to: '', ...x })
+const f = (x: Partial<AlarmFilter>): AlarmFilter => ({ project: '', ended: 'all', range: 'all', from: '', to: '', ...x })
 const show = (w: ReturnType<typeof timeWindow>) => (w && w !== 'invalid' ? [bjTime(w.start), bjTime(w.end)] : w)
 
 describe('北京时间的日期', () => {

@@ -11,12 +11,12 @@ test.describe('操作日志', () => {
     await expect(page.locator('.logs-table tbody tr')).toHaveCount(20)
   })
 
-  test('表头五列；筛选控件只有项目 ID 搜索；副标题和分页写明总数', async ({ page }) => {
+  test('表头五列；筛选只有项目下拉；副标题和分页写明总数', async ({ page }) => {
     await expect(page.locator('.logs-table thead')).toContainText('操作时间')
     for (const h of ['操作人', '对应项目', '操作内容', '返回结果']) await expect(page.locator('.logs-table thead')).toContainText(h)
     await expect(page.locator('.main .page').getByRole('combobox')).toHaveCount(0)
-    await expect(page.locator('.main .page input')).toHaveCount(1)
-    await expect(page.getByRole('textbox', { name: '项目 ID' })).toBeVisible()
+    await expect(page.locator('.main .page input')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '项目 全部项目' })).toBeVisible()
     await expect(page.locator('.page-head .sub')).toHaveText('共 47 条')
     await expect(page.locator('.pager')).toContainText('共 47 条，显示 1-20')
   })
@@ -75,18 +75,18 @@ test.describe('操作日志', () => {
     await expect(page.locator('.pager')).toContainText('显示 21-40')
   })
 
-  test('项目 ID：点「搜索」只看这个项目，回到第 1 页；别家的项目 ID 不查；「重置」回到全部', async ({ page }) => {
+  test('选项目：只看这个项目，回到第 1 页；别家的项目不在下拉里；「重置」回到全部', async ({ page }) => {
     await page.getByRole('button', { name: '下一页' }).click(); await tick(page)
-    await page.getByRole('textbox', { name: '项目 ID' }).fill('PRJ-10241')
-    await page.getByRole('button', { name: '搜索' }).click(); await tick(page)
+    await page.getByRole('button', { name: /^项目 / }).click(); await tick(page)
+    const find = page.getByRole('combobox', { name: '查找项目' })
+    // 别家经销商的项目（这个演示经销商账号看不到）
+    await find.fill('PRJ-50103'); await tick(page)
+    await expect(page.getByText('没有名称或项目 ID 包含「PRJ-50103」的项目')).toBeVisible()
+    await find.fill('A栋'); await tick(page)
+    await page.getByRole('option', { name: /朝阳壹号院 A栋/ }).click(); await tick(page)
     await expect(page.locator('.page-head .sub')).toHaveText('筛选出 7 条')
     await expect(page.locator('.logs-table tbody tr')).toHaveCount(7)
     await expect(page.locator('.logs-table tbody tr td:nth-child(3)')).toHaveText(Array(7).fill(/朝阳壹号院 A栋/))
-    // 别家经销商的项目（这个演示经销商账号看不到）
-    await page.getByRole('textbox', { name: '项目 ID' }).fill('PRJ-50103')
-    await page.getByRole('textbox', { name: '项目 ID' }).press('Enter'); await tick(page)
-    await expect(page.locator('.list-state')).toContainText('没有项目 ID 为「PRJ-50103」的项目')
-    await expect(page.locator('.page-head .sub')).toHaveText('未查询')
     await page.getByRole('button', { name: '重置' }).click(); await tick(page)
     await expect(page.locator('.page-head .sub')).toHaveText('共 47 条')
     await expect(page.locator('.pager')).toContainText('显示 1-20')
