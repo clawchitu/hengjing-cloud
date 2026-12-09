@@ -27,7 +27,7 @@ export interface LogsLoad {
   refetch: () => void
 }
 
-/** projectId：按项目查（内部 id），null 不按项目；enabled=false 不查询（项目 ID 对不上时），status 停在 loading、不发请求 */
+/** projectId：按项目查（内部 id），null 不按项目；enabled=false 不查询，status 停在 loading、不发请求 */
 export function useOperateLogs(page: number, projectId: string | null = null, opts: { enabled?: boolean; limit?: number } = {}): LogsLoad {
   const { enabled = true, limit = LOG_PAGE_SIZE } = opts
   const { userKey, authed } = useSession()

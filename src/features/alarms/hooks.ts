@@ -111,7 +111,7 @@ export interface AlarmFilterState {
 /** 实际生效的条件是否一样：不是「自定义」时两个日期不算数；选了「自定义」但两个日期都没填等于「全部」 */
 function sameFilter(a: AlarmFilter, b: AlarmFilter) {
   const range = (f: AlarmFilter) => (f.range !== 'custom' ? f.range : f.from || f.to ? `${f.from}~${f.to}` : 'all')
-  return a.code === b.code && a.ended === b.ended && range(a) === range(b)
+  return a.project === b.project && a.ended === b.ended && range(a) === range(b)
 }
 
 /** 筛选条件的状态。defaults 是这页不筛选时的样子（主菜单：全部；项目内：未结束） */

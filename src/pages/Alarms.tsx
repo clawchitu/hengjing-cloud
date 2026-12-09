@@ -1,13 +1,13 @@
 // 主菜单「故障报警」（plan-v2 N3）：所有项目的报警，服务端分页。查询在 src/features/alarms。
 // 列只放需求文档写的六项。数据范围由后端按账号限定，名下全部项目都显示（经销商账号 12/8 实测只返回自己名下的）。
-// 筛选（负责人 12/9 定）：项目 ID、结束状态（全部 / 未结束）、开始时间。全部交给接口筛，口径见 features/alarms/filter.ts。
+// 筛选（负责人 12/9 定）：项目（下拉选择）、结束状态（全部 / 未结束）、开始时间。全部交给接口筛，口径见 features/alarms/filter.ts。
 import { faMagnifyingGlass, faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { bjTime } from '@/lib/bjTime'
 import { AlarmFilters } from '../components/AlarmFilters'
-import { useProjectCode } from '../components/projectCode'
+import { useScopedProjectId } from '../components/projectScope'
 import { Pager } from '../components/legacy'
 import { ClipText, ListEmpty, ListError, ListLoading } from '../components/ListState'
 import { useProjects } from '../data/org'
@@ -15,7 +15,7 @@ import { useSession } from '../data/session'
 import { ALARMS_FORBIDDEN_TEXT, isOngoing, PAGE_SIZE, RANGE_BLOCKED, RANGE_ERROR, timeWindow, useAlarmFilter, useAlarmList, type AlarmFilter } from '../features/alarms'
 
 /** 这页不筛选时：所有项目、不管结没结束、不限时间 */
-const DEFAULTS: AlarmFilter = { code: '', ended: 'all', range: 'all', from: '', to: '' }
+const DEFAULTS: AlarmFilter = { project: '', ended: 'all', range: 'all', from: '', to: '' }
 
 export default function Alarms() {
   // 换账号整页重来：筛选、页码和结果都不沿用
@@ -29,12 +29,12 @@ function AlarmsPage() {
   // 名称和编号用项目列表对（比可见组织范围全）；对不上写「未知项目」，不显示内部 id
   const projects = useProjects()
   const byId = new Map(projects.data.map((p) => [p.id, p]))
-  // 项目 ID → 内部 id：只在组织范围（集成项目里的项目）里对，对不上不查询，见 useProjectCode
-  const code = useProjectCode(f.code)
+  // 选中的项目只从组织范围的下拉里来；不在范围里了就当没选（见 projectScope.ts）
+  const projectId = useScopedProjectId(f.project)
   const win = timeWindow(f, fs.today)
-  const block: { title: string; note?: string } | null = win === 'invalid' ? { title: RANGE_BLOCKED, note: '改一下起止日期，或点「重置」' } : code.block
+  const block: { title: string; note?: string } | null = win === 'invalid' ? { title: RANGE_BLOCKED, note: '改一下起止日期，或点「重置」' } : null
   const q = useAlarmList(
-    { projectId: code.projectId, ongoing: f.ended === 'ongoing', window: win === 'invalid' ? null : win },
+    { projectId, ongoing: f.ended === 'ongoing', window: win === 'invalid' ? null : win },
     { enabled: !block },
   )
   const d = block ? undefined : q.data

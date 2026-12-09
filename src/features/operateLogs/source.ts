@@ -1,6 +1,6 @@
 // 操作日志的两个数据源，按运行时配置 dataSource 选择（与 src/features/weather/source.ts 同样的做法）：
 // - real：POST /ctrl/operate-logs { page_options: { page, limit }, project_id? }。只读查询，不是设备下发，不经 guard.ts。
-//   只按项目筛（负责人 12/9 加「项目 ID」搜索；ctrlcb.proto GetOperateLogsRequest 第 2 号，内部 id、精确匹配，测试服 12/9 实测生效）。
+//   只按项目筛（负责人 12/9 加，项目从组织范围的下拉里选；ctrlcb.proto GetOperateLogsRequest 第 2 号，内部 id、精确匹配，测试服 12/9 实测生效）。
 //   其他参数不带（负责人 12/8：接口里多出来的参数不用管）。数据范围由后端按账号决定。
 // - mock：演示数据（src/mock/logs.ts），不发请求。交付包（__HJC_MOCK__ = false）里恒为 real。
 import { isMockMode } from '@/api/config'

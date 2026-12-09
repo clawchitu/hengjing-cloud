@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 两处「故障报警」页：真实数据形状，假后端驱动，不连任何真实服务。
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createElement } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -276,10 +276,18 @@ async function pick(label: string, option: string) {
   const item = await screen.findByRole('option', { name: option })
   await act(async () => { fireEvent.keyDown(item, { key: 'Enter' }) })
 }
-const codeInput = () => screen.getByRole('textbox', { name: '项目 ID' }) as HTMLInputElement
-async function typeCode(code: string) {
-  fireEvent.change(codeInput(), { target: { value: code } })
-  await act(async () => { fireEvent.submit(codeInput().closest('form')!) })
+/** 项目下拉的触发器（可访问名称 = 「项目」+ 当前值） */
+const projTrigger = () => screen.getByRole('button', { name: /^项目 / })
+const projOptions = () => within(screen.getByRole('listbox', { name: '可选项目' })).queryAllByRole('option').map((o) => o.textContent)
+async function openProjects() {
+  await act(async () => { fireEvent.click(projTrigger()) })
+  return screen.findByRole('combobox', { name: '查找项目' }) as Promise<HTMLInputElement>
+}
+/** 打开项目下拉，输入 query 过滤，回车选第一条命中 */
+async function chooseProject(query: string) {
+  const input = await openProjects()
+  await act(async () => { fireEvent.change(input, { target: { value: query } }) })
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
 }
 const setDate = (label: string, value: string) => act(async () => { fireEvent.change(screen.getByLabelText(label), { target: { value } }) })
 const emptyText = () => document.querySelector('.list-state')?.textContent ?? ''
@@ -292,7 +300,7 @@ describe('主菜单故障报警：筛选', () => {
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect(screen.getByRole('search', { name: '筛选故障报警' })).toBeTruthy()
-    expect(codeInput().value).toBe('')
+    expect(projTrigger().textContent).toBe('全部项目')
     expect(screen.getByRole('combobox', { name: '结束状态' }).textContent).toContain('结束状态：全部')
     expect(screen.getByRole('combobox', { name: '开始时间' }).textContent).toContain('开始时间：全部')
     expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
@@ -312,32 +320,42 @@ describe('主菜单故障报警：筛选', () => {
     expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 2 }, { page: 1, only_ongoing: true }])
   })
 
-  it('项目 ID：回车才查，传的是内部 id；前后空格不算；敲字途中不发请求', async () => {
+  it('项目：下拉里是当前账号集成项目里的项目（名称 + 编号，非集成项目不在里面）；输名称或编号的一部分过滤；选中即查，传内部 id', async () => {
     const be = backend((c) => reply(bodyOf(c).project_id === 'p2' ? [alarm('乙', 'p2')] : [alarm('甲', 'p1'), alarm('乙', 'p2')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(2))
-    fireEvent.change(codeInput(), { target: { value: ' 9000' } })
-    fireEvent.change(codeInput(), { target: { value: ' 900002 ' } })
-    await new Promise((r) => setTimeout(r, 20))
+    const input = await openProjects()
+    await waitFor(() => expect(document.activeElement).toBe(input))
+    // 900003（p3）在项目列表里、但不属于任何集成项目：不在下拉里
+    expect(projOptions()).toEqual(['全部项目', '在线项目900001', '离线项目900002'])
+    await act(async () => { fireEvent.change(input, { target: { value: '0002' } }) })
+    expect(projOptions()).toEqual(['离线项目900002'])
+    await act(async () => { fireEvent.change(input, { target: { value: '离线' } }) })
+    expect(projOptions()).toEqual(['离线项目900002'])
+    // 打字过滤只在前端，不发请求
     expect(be.callsTo('/device-alarms')).toHaveLength(1)
-    await act(async () => { fireEvent.submit(codeInput().closest('form')!) })
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    expect(screen.queryByRole('listbox', { name: '可选项目' })).toBeNull()
     await waitFor(() => expect(rows().map((r) => r[1])).toEqual(['900002']))
     expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 1, project_id: 'p2' }])
     expect(sub()).toBe('筛选出 1 条')
+    expect(projTrigger()).toBe(screen.getByRole('button', { name: '项目 离线项目900002' }))
   })
 
-  it('项目 ID 对不上当前账号可见的集成项目里的项目（输错、只输了一半、别家的项目、不在集成项目里的项目）：不发请求，写明没有这个项目', async () => {
+  it('项目：输入没有命中写明，回车不改选择；非集成项目的编号也搜不到；Esc 关闭', async () => {
     const be = backend(() => reply([alarm('1', 'p1')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
-    // 900003 在项目列表里、但不属于任何集成项目：只带 only_integrated 拦不住（和 project_id 一起传时后端不按集成项目筛）
-    for (const code of ['9000', '900003', 'p1']) {
-      await typeCode(code)
-      await waitFor(() => expect(emptyText()).toContain(`没有项目 ID 为「${code}」的项目`))
-      expect(rows()).toHaveLength(0)
-      expect(sub()).toBe('未查询')
+    const input = await openProjects()
+    for (const q of ['900003', 'p1', 'zzz']) {
+      await act(async () => { fireEvent.change(input, { target: { value: q } }) })
+      expect(projOptions()).toEqual([])
+      expect(screen.getByText(`没有名称或项目 ID 包含「${q}」的项目`)).toBeTruthy()
     }
-    await new Promise((r) => setTimeout(r, 20))
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    await act(async () => { fireEvent.keyDown(input, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: '可选项目' })).toBeNull())
+    expect(projTrigger().textContent).toBe('全部项目')
     expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }])
   })
 
@@ -380,7 +398,7 @@ describe('主菜单故障报警：筛选', () => {
     const be = backend((c) => (Object.keys(filterOf(c)).length > 1 ? reply([]) : reply([alarm('1', 'p1')])))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
-    await typeCode('900001')
+    await chooseProject('900001')
     await pick('结束状态', '结束状态：未结束')
     await pick('开始时间', '开始时间：今天')
     await waitFor(() => expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1, project_id: 'p1', only_ongoing: true, start_time: bj('2026-12-09'), end_time: bj('2026-12-09', true) }))
@@ -389,62 +407,47 @@ describe('主菜单故障报警：筛选', () => {
     expect(sub()).toBe('筛选出 0 条')
     fireEvent.click(button('重置'))
     await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(codeInput().value).toBe('')
+    expect(projTrigger().textContent).toBe('全部项目')
     expect(sub()).toBe('共 1 条')
     expect(screen.queryByRole('button', { name: '重置' })).toBeNull()
   })
 
-  it('项目 ID：点「搜索」才查（离开输入框不查）；内容没变再点不重发；× 清掉输入并回到不按项目查', async () => {
+  it('项目：× 回到全部项目，焦点回到下拉；再选同一个项目不重发；选「全部项目」也回到全部', async () => {
     const be = backend((c) => reply(bodyOf(c).project_id === 'p2' ? [alarm('乙', 'p2')] : [alarm('甲', 'p1'), alarm('乙', 'p2')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(2))
-    fireEvent.change(codeInput(), { target: { value: ' 900002 ' } })
-    await act(async () => { fireEvent.blur(codeInput()) })
-    await new Promise((r) => setTimeout(r, 20))
-    expect(be.callsTo('/device-alarms')).toHaveLength(1)
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '搜索' })) })
-    await waitFor(() => expect(rows().map((r) => r[1])).toEqual(['900002']))
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '搜索' })) })
+    expect(screen.queryByRole('button', { name: '清除所选项目' })).toBeNull()
+    await chooseProject('900002')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    await chooseProject('900002')
     await new Promise((r) => setTimeout(r, 20))
     expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 1, project_id: 'p2' }])
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '清空项目 ID' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '清除所选项目' })) })
     await waitFor(() => expect(rows()).toHaveLength(2))
-    expect(codeInput().value).toBe('')
-    expect(screen.queryByRole('button', { name: '清空项目 ID' })).toBeNull()
-    expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
-  })
-  it('敲了字没搜索就点「重置」：输入框也清空，不留着像是在按它查', async () => {
-    const be = backend(() => reply([alarm('1', 'p1')]))
-    await open('/alarms')
+    expect(projTrigger().textContent).toBe('全部项目')
+    expect(document.activeElement).toBe(projTrigger())
+    expect(screen.queryByRole('button', { name: '清除所选项目' })).toBeNull()
+    await chooseProject('900002')
     await waitFor(() => expect(rows()).toHaveLength(1))
-    await pick('结束状态', '结束状态：未结束')
-    fireEvent.change(codeInput(), { target: { value: '9000' } })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重置' })) })
-    await waitFor(() => expect(codeInput().value).toBe(''))
+    // 打开时高亮的是当前项目；没输入时第一项是「全部项目」
+    const input = await openProjects()
+    expect(projOptions()[0]).toBe('全部项目')
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: '全部项目' })) })
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(input.isConnected).toBe(false)
     expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
-  })
-  it('只敲了字、还没搜索时点 ×：只清输入框，焦点回到输入框，不发请求', async () => {
-    const be = backend(() => reply([alarm('1', 'p1')]))
-    await open('/alarms')
-    await waitFor(() => expect(rows()).toHaveLength(1))
-    fireEvent.change(codeInput(), { target: { value: '9000' } })
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '清空项目 ID' })) })
-    await new Promise((r) => setTimeout(r, 20))
-    expect(codeInput().value).toBe('')
-    expect(document.activeElement).toBe(codeInput())
-    expect(be.callsTo('/device-alarms')).toHaveLength(1)
   })
 
-  it('换账号：筛选回到默认，项目 ID 输入框清空', async () => {
+  it('换账号：筛选回到默认，项目回到「全部项目」', async () => {
     const be = backend(() => reply([alarm('1', 'p1')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
-    await typeCode('900001')
+    await chooseProject('900001')
     await pick('结束状态', '结束状态：未结束')
     await waitFor(() => expect(sub()).toBe('筛选出 1 条'))
     await act(async () => { await signIn('u2', 'x') })
     await waitFor(() => expect(sub()).toBe('共 1 条'))
-    expect(codeInput().value).toBe('')
+    expect(projTrigger().textContent).toBe('全部项目')
     expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
   })
 
@@ -462,20 +465,20 @@ describe('主菜单故障报警：筛选', () => {
     expect(document.querySelector('.pages .on')?.textContent).toBe('1')
   })
 
-  it('翻到第 2 页，填错项目 ID 再重置：回到第 1 页', async () => {
+  it('翻到第 2 页，选了项目再重置：回到第 1 页', async () => {
     const be = backend(() => reply([alarm('1', 'p1')], 45))
     await open('/alarms')
     await waitFor(() => expect(sub()).toBe('共 45 条'))
     fireEvent.click(button('2'))
     await waitFor(() => expect(document.querySelector('.pages .on')?.textContent).toBe('2'))
-    await typeCode('nope')
-    await waitFor(() => expect(sub()).toBe('未查询'))
+    await chooseProject('900001')
+    await waitFor(() => expect(sub()).toBe('筛选出 45 条'))
     fireEvent.click(button('重置'))
     // 重置后先是加载中，不拿之前第 2 页的结果垫着
     expect([rows().length, sub()]).toEqual([0, '正在加载…'])
     await waitFor(() => expect(sub()).toBe('共 45 条'))
     expect(document.querySelector('.pages .on')?.textContent).toBe('1')
-    expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 2 }, { page: 1 }])
+    expect(be.callsTo('/device-alarms').map(filterOf)).toEqual([{ page: 1 }, { page: 2 }, { page: 1, project_id: 'p1' }, { page: 1 }])
   })
 
   it('选了「自定义」但没填日期：等于没筛，文案和请求都按默认，不出现「重置」', async () => {
@@ -568,20 +571,22 @@ describe('项目数据故障报警：筛选', () => {
   })
 })
 
-it('两个项目的项目 ID 一样：不按它筛，不发请求', async () => {
+it('两个项目的项目 ID 一样：下拉里各占一项（名称分得清），选哪个传哪个的内部 id', async () => {
   const be = fakeBackend({
     '/auth/login': () => json({ access_token: 'A-u1', refresh_token: 'R1', expires_in: 7200 }),
     '/me': () => json({ user_entity: { id: 'u1', name: '测试' }, permission_paths: PATHS }),
-    '/ctrl/projects': () => json({ project_entities: [...PROJECTS, { id: 'p3', code: '900001', name: '撞号项目', app_code: '1' }] }),
-    '/integrated-projects': () => json({ entities: [{ id: 'g1', name: '集成项目', distributor_id: 'D1', project_ids: ['p1', 'p2', 'p3'] }] }),
+    '/ctrl/projects': () => json({ project_entities: [...PROJECTS, { id: 'p4', code: '900001', name: '撞号项目', app_code: '1' }] }),
+    '/integrated-projects': () => json({ entities: [{ id: 'g1', name: '集成项目', distributor_id: 'D1', project_ids: ['p1', 'p2', 'p4'] }] }),
     '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '经销商甲' }] }),
     '/device-alarms': () => reply([alarm('1', 'p1')]),
   })
   await open('/alarms')
   await waitFor(() => expect(rows()).toHaveLength(1))
-  await typeCode('900001')
-  await waitFor(() => expect(emptyText()).toContain('有 2 个项目的项目 ID 都是「900001」，无法按它搜索'))
-  expect(be.callsTo('/device-alarms')).toHaveLength(1)
+  const input = await openProjects()
+  await act(async () => { fireEvent.change(input, { target: { value: '900001' } }) })
+  expect(projOptions()).toEqual(['在线项目900001', '撞号项目900001'])
+  await act(async () => { fireEvent.click(screen.getByRole('option', { name: '撞号项目900001' })) })
+  await waitFor(() => expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1, project_id: 'p4' }))
 })
 
 it('项目内：页面开着过零点，「今天」跟着换到新的一天', async () => {
