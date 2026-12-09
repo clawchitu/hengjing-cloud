@@ -55,7 +55,7 @@ function ItemRow({ it }: { it: LogItem }) {
 }
 
 export default function Logs() {
-  // 换账号整页重来：项目 ID、页码和结果都不沿用
+  // 换账号整页重来：项目 ID、页码和结果都不沿用（外层换账号时也会重新挂载，这里是双保险）
   const { userKey } = useSession()
   return <LogsPage key={userKey ?? ''} />
 }

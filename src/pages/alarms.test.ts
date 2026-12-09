@@ -413,7 +413,17 @@ describe('主菜单故障报警：筛选', () => {
     expect(screen.queryByRole('button', { name: '清空项目 ID' })).toBeNull()
     expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
   })
-  it('只敲了字、还没搜索时点 ×：只清输入框，不发请求', async () => {
+  it('敲了字没搜索就点「重置」：输入框也清空，不留着像是在按它查', async () => {
+    const be = backend(() => reply([alarm('1', 'p1')]))
+    await open('/alarms')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    await pick('结束状态', '结束状态：未结束')
+    fireEvent.change(codeInput(), { target: { value: '9000' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重置' })) })
+    await waitFor(() => expect(codeInput().value).toBe(''))
+    expect(filterOf(be.callsTo('/device-alarms').at(-1)!)).toEqual({ page: 1 })
+  })
+  it('只敲了字、还没搜索时点 ×：只清输入框，焦点回到输入框，不发请求', async () => {
     const be = backend(() => reply([alarm('1', 'p1')]))
     await open('/alarms')
     await waitFor(() => expect(rows()).toHaveLength(1))
@@ -421,6 +431,7 @@ describe('主菜单故障报警：筛选', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '清空项目 ID' })) })
     await new Promise((r) => setTimeout(r, 20))
     expect(codeInput().value).toBe('')
+    expect(document.activeElement).toBe(codeInput())
     expect(be.callsTo('/device-alarms')).toHaveLength(1)
   })
 

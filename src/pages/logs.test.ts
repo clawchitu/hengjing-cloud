@@ -322,6 +322,20 @@ describe('项目 ID 搜索（负责人 12/9：输入完整的项目 ID，点「�
     expect(bodies(be)).toEqual([{ page_options: { page: 1, limit: 20 } }])
   })
 
+  it('先按一个项目查着，再填一个对不上的：一个请求也不发（不会悄悄去查全部）', async () => {
+    const be = backend(byProject)
+    await open()
+    fireEvent.change(codeInput(), { target: { value: '240829001' } })
+    await click(searchBtn())
+    await waitFor(() => expect(sub()).toBe('筛选出 25 条'))
+    const n = logCalls(be).length
+    fireEvent.change(codeInput(), { target: { value: '260911001' } })
+    await click(searchBtn())
+    await waitFor(() => expect(listText()).toContain('没有项目 ID 为「260911001」的项目'))
+    await tick(50)
+    expect(logCalls(be)).toHaveLength(n)
+  })
+
   it('这个项目没有记录：写「没有符合条件的操作日志」，不写「暂无操作日志」；× 清空回到全部', async () => {
     const be = backend((c) => ((c.body as { project_id?: string }).project_id ? json({}) : pageOf(3)(c)))
     await open()
