@@ -5,10 +5,11 @@
 // - IndexedDB 库 `hjc-remember`（表 secret，只有一行）：{ account, at, key, iv, ct }。
 //   key 是 Web Crypto 生成的 AES-GCM 256 位密钥，**不可导出**（脚本拿不到密钥原文，只能让浏览器用它加解密）；
 //   ct 是密码的密文，账号名作为附加认证数据（密文换到别的账号名下解不开）。每次保存都换新密钥和新 IV。
-// 密码明文不写任何存储、不进日志；在内存里的时候登记到脱敏名单（errors.ts registerSecrets）。
+// 密码明文不写任何存储、不进日志；在内存里的时候登记到脱敏名单（errors.ts registerSecrets，和令牌一样 8 个字符以上才替换）。
 //
-// 防什么：别人翻浏览器存储（开发者工具、磁盘上的存储文件）看不到明文密码。
-// 不防什么：同一个网站上的恶意脚本（它一样能调用解密）；能打开这台电脑上这个浏览器的人（打开登录页密码就填好了）。
+// 防什么：存储里不是明文——别人翻浏览器存储（开发者工具里看、在存储文件里搜）看不到、搜不到密码。
+// 不防什么：同一个网站上的恶意脚本（它一样能调用解密）；能打开这台电脑上这个浏览器的人（打开登录页密码就填好了）；
+// 能把整个浏览器资料目录拷走的人（密钥和密文都在里面，「不可导出」只限制网页脚本）。
 // 所以配套限制：默认不勾、30 天过期、取消勾选立刻清、修改密码成功后清、登录失败不存。退出登录不清。
 // 存储或加密接口不可用：不报错、不影响登录，退回只记账号名。
 import { registerSecrets } from '../../api/errors'
@@ -145,6 +146,7 @@ export function readRemembered(now = Date.now()): string {
 function stillMine(account: string, now: number): boolean {
   try { return localStorage.getItem(REMEMBER_KEY) === account && localStorage.getItem(REMEMBER_AT_KEY) === String(now) } catch { return false }
 }
+const sameAccount = (account: string): boolean => { try { return localStorage.getItem(REMEMBER_KEY) === account } catch { return false } }
 const nothingRemembered = (): boolean => { try { return !localStorage.getItem(REMEMBER_KEY) } catch { return true } }
 
 const bytes = (s: string) => new TextEncoder().encode(s)
@@ -223,7 +225,8 @@ export function loadRememberedPassword(account: string, now = Date.now()): Promi
       if (!(e instanceof TimeoutError)) await dropDb()
       return ''
     }
-    if (g !== gen) return ''
+    // 解密的这一小会儿里本标签页清过，或别的标签页去掉了勾、换了账号（它们的 gen 这里看不到，所以再看一眼 localStorage）：不给
+    if (g !== gen || !sameAccount(account)) return ''
     heldLoaded = password
     return password
   })

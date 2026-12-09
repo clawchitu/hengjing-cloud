@@ -5,7 +5,7 @@ import { IDBFactory as FakeIDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { redact } from '../../api/errors'
 import {
-  clearRemembered, forgetRememberedSecret, loadRememberedPassword, readRemembered, rememberLogin,
+  __settleRememberForTests, clearRemembered, forgetRememberedSecret, loadRememberedPassword, readRemembered, rememberLogin,
   REMEMBER_AT_KEY, REMEMBER_DB, REMEMBER_KEY, REMEMBER_OFF_HINT, REMEMBER_TTL_MS,
 } from './remember'
 import { hasRememberDb, putRawRow, rawRow, rawText } from './idbTestHelpers'
@@ -143,6 +143,15 @@ describe('30 天过期', () => {
     }
   })
 
+  it('账号名那个键没了、时间和库还在（老版本页面去掉勾只删账号名）：打开登录页时一起清掉', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    localStorage.removeItem(REMEMBER_KEY)
+    expect(readRemembered(T0 + 1)).toBe('')
+    await __settleRememberForTests()
+    expect(localStorage.length).toBe(0)
+    expect(await hasRememberDb()).toBe(false)
+  })
+
   it('重新登录一次就重新算 30 天', async () => {
     await rememberLogin(ACCOUNT, PW, T0)
     await rememberLogin(ACCOUNT, PW, T0 + 20 * DAY)
@@ -207,6 +216,34 @@ describe('两个标签页（各自一份内存状态，共用同一份存储）'
     expect(await saving).toBe(false)
     expect(localStorage.length).toBe(0)
     expect(await hasRememberDb()).toBe(false)
+  })
+  it('A 核对完、正在写库时 B 去掉勾（B 的删库先做完）：A 写完自己把库删掉', async () => {
+    const get = Storage.prototype.getItem
+    let n = 0
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, k: string) {
+      const v = get.call(this, k)
+      // 「写库前核对」读完第二个键之后，别的标签页清掉了 localStorage
+      if (k === REMEMBER_AT_KEY && ++n === 1) { localStorage.removeItem(REMEMBER_KEY); localStorage.removeItem(REMEMBER_AT_KEY) }
+      return v
+    })
+    expect(await rememberLogin(ACCOUNT, PW, T0)).toBe(false)
+    expect(localStorage.length).toBe(0)
+    expect(await hasRememberDb()).toBe(false)
+  })
+  it('A 读取途中 B 去掉勾：A 不再拿到旧密码', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    let release = () => {}
+    const gate = new Promise<void>((r) => { release = r })
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
+    const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...a) => { await gate; return decrypt(...a) })
+    const loading = loadRememberedPassword(ACCOUNT, T0)
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    vi.resetModules()
+    const tabB = await import('./remember')
+    await tabB.clearRemembered()
+    release()
+    expect(await loading).toBe('')
+    expect(redact(`bad ${PW}`)).toBe(`bad ${PW}`) // 也没有留在内存名单里
   })
   it('A 保存途中 B 换了账号保存：A 不覆盖 B 存的', async () => {
     const g = gateEncrypt()
@@ -298,6 +335,17 @@ describe('存储或加密接口不可用：不报错，退回只记账号', () =
       open: (...a: [string, number]) => (n++ === 0 ? {} : real.open(...a)),
       deleteDatabase: (name: string) => real.deleteDatabase(name), databases: () => real.databases(),
     })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let first: string | undefined
+    void loadRememberedPassword(ACCOUNT, T0).then((v) => { first = v })
+    for (let i = 0; i < 400 && first === undefined; i++) await vi.advanceTimersByTimeAsync(100)
+    expect(first).toBe('')
+    vi.useRealTimers()
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe(PW)
+  })
+  it('解密这一次一直不返回：到点放弃，存着的密码不删', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    vi.spyOn(crypto.subtle, 'decrypt').mockReturnValueOnce(new Promise(() => {}))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let first: string | undefined
     void loadRememberedPassword(ACCOUNT, T0).then((v) => { first = v })
