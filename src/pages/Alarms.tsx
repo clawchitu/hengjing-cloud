@@ -25,7 +25,7 @@ export default function Alarms() {
 function AlarmsPage() {
   const fs = useAlarmFilter(DEFAULTS)
   const f = fs.filter
-  // 名称和编号用项目列表对（比可见组织范围全：没进集成项目的项目也有报警）；对不上写「未知项目」，不显示内部 id
+  // 名称和编号用项目列表对（比可见组织范围全）；对不上写「未知项目」，不显示内部 id
   const projects = useProjects()
   const byId = new Map(projects.data.map((p) => [p.id, p]))
   // 项目 ID → 内部 id：只在当前账号可见的项目里对，整个编号一样才算。对不上就不查询（不拿它去问接口，也就筛不到账号范围以外的项目）
