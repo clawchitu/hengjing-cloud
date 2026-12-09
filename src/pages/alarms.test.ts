@@ -601,6 +601,29 @@ it('项目：组织范围刷新后所选项目不在了——不再按它查，�
   expect(be.callsTo('/device-alarms').slice(n).every((c) => !bodyOf(c).project_id)).toBe(true)
 })
 
+it('项目：组织范围后台刷新失败——列表沿用上一份，下拉里提示并能重试', async () => {
+  let fail = false
+  fakeBackend({
+    '/auth/login': () => json({ access_token: 'A-u1', refresh_token: 'R1', expires_in: 7200 }),
+    '/me': () => json({ user_entity: { id: 'u1', name: '测试' }, permission_paths: PATHS }),
+    '/ctrl/projects': () => json({ project_entities: PROJECTS }),
+    '/integrated-projects': () => (fail ? json({ code: 13, message: '后端出错' }, 400) : json({ entities: [{ id: 'g1', name: '集成项目', distributor_id: 'D1', project_ids: ['p1', 'p2'] }] })),
+    '/distributors': () => json({ distributor_entities: [{ id: 'D1', name: '经销商甲' }] }),
+    '/device-alarms': () => reply([alarm('1', 'p1')]),
+  })
+  await open('/alarms')
+  await waitFor(() => expect(rows()).toHaveLength(1))
+  fail = true
+  await act(async () => { await qc.invalidateQueries() })
+  await openProjects()
+  await waitFor(() => expect(screen.getByText('项目列表刷新失败，显示的是上次读到的')).toBeTruthy())
+  expect(projOptions()).toEqual(['全部项目', '在线项目900001', '离线项目900002'])
+  fail = false
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
+  await waitFor(() => expect(screen.queryByText('项目列表刷新失败，显示的是上次读到的')).toBeNull())
+  expect(screen.getByRole('listbox', { name: '可选项目' })).toBeTruthy()
+})
+
 it('项目很多：一次最多列 200 个并提示继续输入，输入缩小后提示消失；当前项目排在后面也列在最前；Tab 关闭、焦点回下拉', async () => {
   const many = Array.from({ length: 230 }, (_, i) => ({ id: `m${i}`, code: String(700000 + i), name: `批量项目${i}`, app_code: '1' }))
   fakeBackend({

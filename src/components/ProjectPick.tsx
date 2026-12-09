@@ -18,6 +18,7 @@ import { selectArrow } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { useOrgScope, type Project } from '../data/org'
 import { Icon } from './legacy'
+import { OrgHint } from './ProjectSwitch'
 
 /** 「全部项目」这一项的值（项目 id 不会是这个） */
 const ALL = '__all__'
@@ -150,13 +151,9 @@ export function ProjectPick({ value, onChange }: {
             <div aria-live="polite" className="shrink-0 empty:hidden">
               {more > 0 && <div className="px-2.5 pt-2 pb-1 text-[12px] text-faint">还有 {more} 个项目没列出，请输入更多文字缩小范围</div>}
             </div>
-            {/* 组织范围后台刷新失败：列表沿用上一份，这里说一声并给重试（第一次就读不到时 OrgGate 整页处理） */}
-            {scope.staleError && (
-              <div className="flex shrink-0 items-center gap-2 border-t border-border px-2.5 pt-2 pb-1 text-[12px] text-orange" role="status">
-                项目列表更新失败，显示的是上次读到的
-                <button type="button" className="font-medium text-primary" onClick={scope.refetch}>重试</button>
-              </div>
-            )}
+            {/* 组织范围后台刷新失败：列表沿用上一份，这里说一声并给重试（第一次就读不到时 OrgGate 整页处理）。
+                和项目切换菜单、顶栏搜索同一个提示组件 */}
+            {scope.staleError && <OrgHint text="项目列表刷新失败，显示的是上次读到的" onRetry={scope.refetch} />}
           </Command>
         </PopoverContent>
       </Popover>
