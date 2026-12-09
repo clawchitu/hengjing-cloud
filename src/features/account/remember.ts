@@ -1,41 +1,205 @@
-// 记住密码（plan-v2 4.4 做法 A，负责人 12/8 定）：密码交给浏览器的密码管理器保存，页面自己不存密码。
-// 页面只在 localStorage 里记住账号名（存在 = 上次勾了「记住密码」，下次默认勾上并预填账号）。
-// 这里不接触令牌；密码只在 offerCredential() 里原样交给浏览器，不写任何存储、不进日志。
+// 记住密码（plan-v2 4.4 做法 B，负责人 12/9 定）：页面自己保存账号和密码，任何浏览器下次打开登录页都已填好。
+//
+// 存在哪里：
+// - localStorage `hjc-remember-account`：账号名（存在 = 上次勾了「记住密码」）；`hjc-remember-at`：保存时间（毫秒）。
+// - IndexedDB 库 `hjc-remember`（表 secret，只有一行）：{ account, at, key, iv, ct }。
+//   key 是 Web Crypto 生成的 AES-GCM 256 位密钥，**不可导出**（脚本拿不到密钥原文，只能让浏览器用它加解密）；
+//   ct 是密码的密文，账号名作为附加认证数据（密文换到别的账号名下解不开）。每次保存都换新密钥和新 IV。
+// 密码明文不写任何存储、不进日志；在内存里的时候登记到脱敏名单（errors.ts registerSecrets）。
+//
+// 防什么：别人翻浏览器存储（开发者工具、磁盘上的存储文件）看不到明文密码。
+// 不防什么：同一个网站上的恶意脚本（它一样能调用解密）；能打开这台电脑上这个浏览器的人（打开登录页密码就填好了）。
+// 所以配套限制：默认不勾、30 天过期、取消勾选立刻清、修改密码成功后清、登录失败不存。退出登录不清。
+// 存储或加密接口不可用：不报错、不影响登录，退回只记账号名。
+import { registerSecrets } from '../../api/errors'
 
-/** 只存账号名，不含密码、不含令牌 */
 export const REMEMBER_KEY = 'hjc-remember-account'
+export const REMEMBER_AT_KEY = 'hjc-remember-at'
+export const REMEMBER_DB = 'hjc-remember'
+export const REMEMBER_TTL_MS = 30 * 24 * 60 * 60 * 1000
+/** 保存时间比现在还晚这么多，按无效处理（本机时钟被改过） */
+const CLOCK_SKEW_MS = 24 * 60 * 60 * 1000
+/**
+ * 浏览器存储一直不应答时最多等这么久，免得后面的保存 / 清除永远排不上。
+ * 给得宽：浏览器刚启动时第一次打开 IndexedDB 可能要几秒，等不到就放弃的话密码就没存上（页面不等它，登录不受影响）
+ */
+const IDB_TIMEOUT_MS = 15_000
+const STORE = 'secret'
+const ROW = 'current'
 
-export function readRemembered(): string {
-  try { return localStorage.getItem(REMEMBER_KEY) ?? '' } catch { return '' }
-}
-export function writeRemembered(account: string): void {
-  try { if (account) localStorage.setItem(REMEMBER_KEY, account) } catch { /* 存储不可用：这次不记 */ }
-}
-export function clearRemembered(): void {
-  try { localStorage.removeItem(REMEMBER_KEY) } catch { /* 存储不可用 */ }
+interface SecretRow { v: 1; account: string; at: number; key: CryptoKey; iv: Uint8Array<ArrayBuffer>; ct: ArrayBuffer }
+
+const fresh = (at: unknown, now: number): at is number =>
+  typeof at === 'number' && Number.isFinite(at) && at <= now + CLOCK_SKEW_MS && now - at <= REMEMBER_TTL_MS
+
+// 当前在内存里的记住的密码（刚解出来填进登录框的、正在保存的）：报错文案、日志里出现原文会被换成 ***
+let held: string[] = []
+registerSecrets(() => held)
+
+/** 登录页离开时调用：不再把解出来的密码留在内存名单里 */
+export function forgetRememberedSecret(): void { held = [] }
+
+// 每次保存、清除都加一：排在后面的读取 / 保存发现自己已经过时就作废（比如刚去掉勾，之前发起的读取不能再把密码填回去）
+let gen = 0
+// 对 IndexedDB 的操作排队，一个做完再做下一个，保证「保存之后清除」最后一定是清掉的
+let tail: Promise<unknown> = Promise.resolve()
+function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  const p = tail.then(fn, fn)
+  tail = p.catch(() => undefined)
+  return p
 }
 
-interface PasswordCredentialCtor { new (init: { id: string; password: string; name?: string }): Credential }
-const ctor = (): PasswordCredentialCtor | undefined => (globalThis as { PasswordCredential?: PasswordCredentialCtor }).PasswordCredential
+const idb = (): IDBFactory | undefined => { try { return globalThis.indexedDB ?? undefined } catch { return undefined } }
+const subtle = (): SubtleCrypto | undefined => { try { return globalThis.crypto?.subtle ?? undefined } catch { return undefined } }
 
-/** 浏览器有没有凭据保存接口（Chrome、Edge 等有；Safari、Firefox 没有）。按特性检测，不看浏览器名字 */
-export function canOfferCredential(): boolean {
-  return typeof ctor() === 'function' && typeof globalThis.navigator?.credentials?.store === 'function'
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const f = idb()
+    if (!f) return reject(new Error('indexedDB unavailable'))
+    let late = false
+    const timer = setTimeout(() => { late = true; reject(new Error('indexedDB timeout')) }, IDB_TIMEOUT_MS)
+    const req = f.open(REMEMBER_DB, 1)
+    req.onupgradeneeded = () => { req.result.createObjectStore(STORE) }
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      const db = req.result
+      // 超时之后才打开的连接马上关掉；别的标签页要删库时也让路
+      if (late) return db.close()
+      db.onversionchange = () => db.close()
+      resolve(db)
+    }
+    req.onerror = () => { clearTimeout(timer); reject(req.error ?? new Error('indexedDB open failed')) }
+    req.onblocked = () => { clearTimeout(timer); reject(new Error('indexedDB blocked')) }
+  })
+}
+
+async function withStore<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await openDb()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(STORE, mode)
+      const req = run(tx.objectStore(STORE))
+      tx.oncomplete = () => resolve(req.result)
+      tx.onerror = tx.onabort = () => reject(tx.error ?? req.error ?? new Error('indexedDB transaction failed'))
+    })
+  } finally { db.close() }
+}
+
+/** 整个库删掉（密钥和密文一起）。没有库、存储不可用都算完成，不抛错 */
+function dropDb(): Promise<void> {
+  return new Promise((resolve) => {
+    const f = idb()
+    if (!f) return resolve()
+    const timer = setTimeout(resolve, IDB_TIMEOUT_MS)
+    const done = () => { clearTimeout(timer); resolve() }
+    try {
+      const req = f.deleteDatabase(REMEMBER_DB)
+      // blocked：别的标签页还开着连接，它们关掉后浏览器会接着删，这里不等
+      req.onsuccess = req.onerror = req.onblocked = done
+    } catch { done() }
+  })
 }
 
 /**
- * 主动请浏览器保存账号和密码。存不存由浏览器和用户决定；不支持、被拒绝或出错都不提示、不影响登录，返回 false。
- * 只在登录成功、且用户勾了「记住密码」后调用。
+ * 清掉记住的账号和密码：去掉勾、不勾登录成功、修改密码成功、过期时调用。
+ * localStorage 当场清；IndexedDB 排队删（返回的 Promise 在删完后完成，调用方可以不等）。任何情况下不抛错。
  */
-export async function offerCredential(account: string, password: string): Promise<boolean> {
-  const C = ctor()
-  if (!C || !canOfferCredential() || !account || !password) return false
-  try {
-    await navigator.credentials.store(new C({ id: account, password, name: account }))
-    return true
-  } catch { return false }
+export function clearRemembered(): Promise<void> {
+  gen++
+  held = []
+  try { localStorage.removeItem(REMEMBER_KEY); localStorage.removeItem(REMEMBER_AT_KEY) } catch { /* 存储不可用 */ }
+  return enqueue(dropDb)
 }
 
-export const REMEMBER_HINT = '由浏览器保存，本页面不保存密码'
-export const REMEMBER_HINT_UNSUPPORTED = '本浏览器只能记住账号；密码能否保存取决于浏览器自身设置'
-export const REMEMBER_OFF_HINT = '已不再记住。浏览器里已保存的密码需在浏览器设置中删除。'
+/**
+ * 上次记住的账号名（同步，登录页首屏就要用）。没有、过期（30 天）、时间无效 → 清干净并返回空。
+ * 老版本（做法 A）只存了账号名、没有时间：按「记了账号、没有密码」处理，从现在开始算 30 天。
+ */
+export function readRemembered(now = Date.now()): string {
+  let account = ''
+  let at: string | null = null
+  try { account = localStorage.getItem(REMEMBER_KEY) ?? ''; at = localStorage.getItem(REMEMBER_AT_KEY) } catch { return '' }
+  if (!account) { void clearRemembered(); return '' }
+  if (at === null) {
+    try { localStorage.setItem(REMEMBER_AT_KEY, String(now)) } catch { /* 存储不可用 */ }
+    return account
+  }
+  if (!/^\d+$/.test(at) || !fresh(Number(at), now)) { void clearRemembered(); return '' }
+  return account
+}
+
+const bytes = (s: string) => new TextEncoder().encode(s)
+const algo = (iv: Uint8Array<ArrayBuffer>, account: string): AesGcmParams => ({ name: 'AES-GCM', iv, additionalData: bytes(account) })
+
+/**
+ * 登录成功且勾了「记住密码」后调用：记账号名和时间，密码加密后存 IndexedDB。
+ * 返回密码有没有存上；存不上（没有加密接口、没有 IndexedDB、写入失败）就只记账号名，不抛错。调用方不用等它。
+ */
+export function rememberLogin(account: string, password: string, now = Date.now()): Promise<boolean> {
+  if (!account) return Promise.resolve(false)
+  const g = ++gen
+  try {
+    localStorage.setItem(REMEMBER_KEY, account)
+    localStorage.setItem(REMEMBER_AT_KEY, String(now))
+  } catch {
+    // 连账号名都记不了：这次不记，旧的也清掉
+    return clearRemembered().then(() => false)
+  }
+  if (!password) return enqueue(dropDb).then(() => false)
+  held = [password]
+  return enqueue(async () => {
+    try {
+      if (g !== gen) return false
+      const s = subtle()
+      if (!s || !idb()) throw new Error('unavailable')
+      const key = await s.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+      const iv = crypto.getRandomValues(new Uint8Array(12))
+      const ct = await s.encrypt(algo(iv, account), key, bytes(password))
+      if (g !== gen) return false
+      const row: SecretRow = { v: 1, account, at: now, key, iv, ct }
+      await withStore('readwrite', (st) => st.put(row, ROW))
+      return true
+    } catch {
+      // 存不上：库里不能留着上一次（可能是别的账号）的密码
+      await dropDb()
+      return false
+    } finally {
+      if (g === gen) held = []
+    }
+  })
+}
+
+const tag = (x: unknown) => Object.prototype.toString.call(x)
+const isRow = (r: unknown): r is SecretRow => {
+  const x = r as Partial<SecretRow> | null
+  return !!x && typeof x === 'object' && x.v === 1 && typeof x.account === 'string' && typeof x.at === 'number'
+    && tag(x.key) === '[object CryptoKey]' && tag(x.iv) === '[object Uint8Array]' && tag(x.ct) === '[object ArrayBuffer]'
+}
+
+/**
+ * 读出记住的密码，给登录页预填。account 是 readRemembered() 读到的账号名。
+ * 没存过、账号对不上、过期、解不开、存储或加密接口不可用 → 返回空字符串（库里不能用的东西顺手删掉），不抛错。
+ */
+export function loadRememberedPassword(account: string, now = Date.now()): Promise<string> {
+  if (!account) return Promise.resolve('')
+  const g = gen
+  return enqueue(async () => {
+    try {
+      const s = subtle()
+      if (g !== gen || !s || !idb()) return ''
+      const row = await withStore<unknown>('readonly', (st) => st.get(ROW))
+      // 没存过密码（老版本的数据、上次没存上）也删库：不留空库
+      if (!isRow(row) || row.account !== account || !fresh(row.at, now)) { await dropDb(); return '' }
+      const password = new TextDecoder().decode(await s.decrypt(algo(row.iv, account), row.key, row.ct))
+      if (g !== gen) return ''
+      held = [password]
+      return password
+    } catch {
+      await dropDb()
+      return ''
+    }
+  })
+}
+
+/** 刚去掉勾时在勾选框同一行显示一次 */
+export const REMEMBER_OFF_HINT = '已不再记住'

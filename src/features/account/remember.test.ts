@@ -1,69 +1,289 @@
 // @vitest-environment jsdom
+// 记住密码（做法 B：页面自己加密保存）。账号、口令都是测试里现编的假值。
+import 'fake-indexeddb/auto'
+import { IDBFactory as FakeIDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { canOfferCredential, clearRemembered, offerCredential, readRemembered, REMEMBER_KEY, writeRemembered } from './remember'
+import { redact } from '../../api/errors'
+import {
+  clearRemembered, forgetRememberedSecret, loadRememberedPassword, readRemembered, rememberLogin,
+  REMEMBER_AT_KEY, REMEMBER_DB, REMEMBER_KEY, REMEMBER_OFF_HINT, REMEMBER_TTL_MS,
+} from './remember'
+import { hasRememberDb, putRawRow, rawRow, rawText } from './idbTestHelpers'
 import { PASSWORD_CHANGED_NOTICE, setLoginHandoff, takeLoginHandoff } from './handoff'
 
-beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+const ACCOUNT = 'acct-1'
+const PW = 'pw-12345678'
+const T0 = 1_800_000_000_000
+const DAY = 24 * 60 * 60 * 1000
+const webStorage = () => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })
 
-/** 装一个假的浏览器凭据接口，返回 store 的 mock */
-function fakeCredentials(store = vi.fn(async (c: unknown) => c)) {
-  class PasswordCredential { id: string; password: string; name?: string; constructor(i: { id: string; password: string; name?: string }) { this.id = i.id; this.password = i.password; this.name = i.name } }
-  vi.stubGlobal('PasswordCredential', PasswordCredential)
-  vi.stubGlobal('navigator', { ...navigator, credentials: { store } })
-  return store
-}
+beforeEach(async () => {
+  await clearRemembered()
+  vi.stubGlobal('indexedDB', new FakeIDBFactory())
+  localStorage.clear(); sessionStorage.clear()
+})
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
 
-describe('记住的账号名', () => {
-  it('只写一个键，值就是账号名；清除后读到空', () => {
-    expect(readRemembered()).toBe('')
-    writeRemembered('acct-1')
-    expect(localStorage.getItem(REMEMBER_KEY)).toBe('acct-1')
-    expect(Object.keys(localStorage)).toEqual([REMEMBER_KEY])
-    expect(sessionStorage.length).toBe(0)
-    expect(readRemembered()).toBe('acct-1')
-    clearRemembered()
-    expect(readRemembered()).toBe('')
-    expect(localStorage.length).toBe(0)
+describe('存和读', () => {
+  it('没记过：读到空账号、空密码，不建库', async () => {
+    expect(readRemembered(T0)).toBe('')
+    expect(await loadRememberedPassword('', T0)).toBe('')
+    expect(await hasRememberDb()).toBe(false)
   })
-  it('空账号不写；存储不可用时不抛错', () => {
-    writeRemembered('')
+
+  it('存：localStorage 只有账号名和时间；密码加密后在 IndexedDB，任何存储里都没有明文', async () => {
+    expect(await rememberLogin(ACCOUNT, PW, T0)).toBe(true)
+    expect({ ...localStorage }).toEqual({ [REMEMBER_KEY]: ACCOUNT, [REMEMBER_AT_KEY]: String(T0) })
+    expect(sessionStorage.length).toBe(0)
+    const row = (await rawRow())!
+    expect(Object.keys(row).sort()).toEqual(['account', 'at', 'ct', 'iv', 'key', 'v'])
+    expect(row).toMatchObject({ v: 1, account: ACCOUNT, at: T0 })
+    expect(row.iv.byteLength).toBe(12)
+    // AES-GCM：密文 = 明文长度 + 16 字节校验
+    expect(row.ct.byteLength).toBe(new TextEncoder().encode(PW).length + 16)
+    expect(webStorage() + (await rawText()) + document.cookie).not.toContain(PW)
+  })
+
+  it('密钥不可导出，只能用来加解密', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    const { key } = (await rawRow())!
+    expect(key.extractable).toBe(false)
+    expect(key.algorithm).toMatchObject({ name: 'AES-GCM', length: 256 })
+    expect([...key.usages].sort()).toEqual(['decrypt', 'encrypt'])
+    await expect(crypto.subtle.exportKey('raw', key)).rejects.toThrow()
+    await expect(crypto.subtle.exportKey('jwk', key)).rejects.toThrow()
+  })
+
+  it('读：账号同步读到，密码解出来和存进去的一样（含中文、空格、符号）', async () => {
+    const odd = ' 密码 pä$$ "引号" \\ 🙂 '
+    await rememberLogin(ACCOUNT, odd, T0)
+    expect(readRemembered(T0 + DAY)).toBe(ACCOUNT)
+    expect(await loadRememberedPassword(ACCOUNT, T0 + DAY)).toBe(odd)
+  })
+
+  it('每次保存都换新密钥和新 IV；只保留最后一次', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    const a = (await rawRow())!
+    await rememberLogin('acct-2', 'pw-another-0002', T0 + 1)
+    const b = (await rawRow())!
+    expect([...b.iv]).not.toEqual([...a.iv])
+    expect(readRemembered(T0 + 2)).toBe('acct-2')
+    expect(await loadRememberedPassword('acct-2', T0 + 2)).toBe('pw-another-0002')
+    // 旧账号名读不到任何密码，库里那条也随之删掉
+    await rememberLogin(ACCOUNT, PW, T0)
+    localStorage.setItem(REMEMBER_KEY, 'acct-2')
+    expect(await loadRememberedPassword('acct-2', T0)).toBe('')
+    expect(await hasRememberDb()).toBe(false)
+  })
+
+  it('空账号不存；空密码只记账号、库里不留旧密码', async () => {
+    expect(await rememberLogin('', PW, T0)).toBe(false)
     expect(localStorage.length).toBe(0)
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
-    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('denied') })
-    expect(() => writeRemembered('a')).not.toThrow()
-    expect(readRemembered()).toBe('')
-    expect(() => clearRemembered()).not.toThrow()
+    await rememberLogin(ACCOUNT, PW, T0)
+    expect(await rememberLogin(ACCOUNT, '', T0 + 1)).toBe(false)
+    expect(readRemembered(T0 + 2)).toBe(ACCOUNT)
+    expect(await loadRememberedPassword(ACCOUNT, T0 + 2)).toBe('')
+    expect(await hasRememberDb()).toBe(false)
+  })
+
+  it('密文被换到别的账号名下、或被改过：解不开，返回空并删掉', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    const row = (await rawRow())!
+    await putRawRow({ ...row, account: 'acct-2' })
+    expect(await loadRememberedPassword('acct-2', T0)).toBe('')
+    expect(await hasRememberDb()).toBe(false)
+
+    await rememberLogin(ACCOUNT, PW, T0)
+    const again = (await rawRow())!
+    const ct = new Uint8Array(again.ct.slice(0)); ct[0] ^= 1
+    await putRawRow({ ...again, ct: ct.buffer })
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe('')
+    expect(await hasRememberDb()).toBe(false)
+  })
+
+  it('库里的东西不是预期的形状：按没记住处理并删掉', async () => {
+    for (const bad of [{ v: 2, account: ACCOUNT }, 'text', { v: 1, account: ACCOUNT, at: T0, key: {}, iv: 'x', ct: 'y' }]) {
+      await putRawRow(bad)
+      expect(await loadRememberedPassword(ACCOUNT, T0)).toBe('')
+      expect(await hasRememberDb()).toBe(false)
+    }
   })
 })
 
-describe('请浏览器保存密码（特性检测）', () => {
-  it('没有凭据接口（Safari、Firefox、jsdom）：不支持，offerCredential 返回 false、不抛错', async () => {
-    expect(canOfferCredential()).toBe(false)
-    expect(await offerCredential('acct-1', 'pw-12345678')).toBe(false)
+describe('30 天过期', () => {
+  it('刚好 30 天还在；过了 30 天账号和密码都按没记住处理，并清掉', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    expect(readRemembered(T0 + REMEMBER_TTL_MS)).toBe(ACCOUNT)
+    expect(await loadRememberedPassword(ACCOUNT, T0 + REMEMBER_TTL_MS)).toBe(PW)
+    expect(REMEMBER_TTL_MS).toBe(30 * DAY)
+
+    expect(readRemembered(T0 + REMEMBER_TTL_MS + 1)).toBe('')
+    expect(localStorage.length).toBe(0)
+    await clearRemembered() // 等排队的删除做完
+    expect(await hasRememberDb()).toBe(false)
   })
-  it('有接口：把账号和密码原样交给浏览器；页面的存储里没有密码', async () => {
-    const store = fakeCredentials()
-    expect(canOfferCredential()).toBe(true)
-    expect(await offerCredential('acct-1', 'pw-12345678')).toBe(true)
-    expect(store).toHaveBeenCalledTimes(1)
-    expect(store.mock.calls[0][0]).toMatchObject({ id: 'acct-1', password: 'pw-12345678' })
-    expect(JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })).not.toContain('pw-12345678')
+
+  it('只有密码那一行过期（账号时间被人改新）：密码不给，并删掉', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    const later = T0 + REMEMBER_TTL_MS + DAY
+    localStorage.setItem(REMEMBER_AT_KEY, String(later))
+    expect(readRemembered(later)).toBe(ACCOUNT)
+    expect(await loadRememberedPassword(ACCOUNT, later)).toBe('')
+    expect(await hasRememberDb()).toBe(false)
   })
-  it('浏览器拒绝或出错：返回 false，不抛错', async () => {
-    fakeCredentials(vi.fn(async () => { throw new Error('NotAllowedError') }))
-    expect(await offerCredential('acct-1', 'pw-12345678')).toBe(false)
+
+  it('保存时间无效（不是数字、比现在晚一天以上）：按没记住处理并清掉', async () => {
+    for (const at of ['abc', '', '-1', '1e30', String(T0 + 2 * DAY)]) {
+      await rememberLogin(ACCOUNT, PW, T0)
+      localStorage.setItem(REMEMBER_AT_KEY, at)
+      expect(readRemembered(T0)).toBe('')
+      expect(localStorage.length).toBe(0)
+      await clearRemembered()
+      expect(await hasRememberDb()).toBe(false)
+    }
   })
-  it('账号或密码为空不调用', async () => {
-    const store = fakeCredentials()
-    expect(await offerCredential('', 'x')).toBe(false)
-    expect(await offerCredential('a', '')).toBe(false)
-    expect(store).not.toHaveBeenCalled()
+
+  it('重新登录一次就重新算 30 天', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    await rememberLogin(ACCOUNT, PW, T0 + 20 * DAY)
+    expect(readRemembered(T0 + 45 * DAY)).toBe(ACCOUNT)
+    expect(await loadRememberedPassword(ACCOUNT, T0 + 45 * DAY)).toBe(PW)
   })
-  it('只有构造器、没有 store 方法：按不支持', () => {
-    vi.stubGlobal('PasswordCredential', class {})
-    expect(canOfferCredential()).toBe(false)
+})
+
+describe('清除（去掉勾、不勾登录、修改密码成功都走这里）', () => {
+  it('账号名、时间、密钥和密文一起清掉', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    await clearRemembered()
+    expect(localStorage.length).toBe(0)
+    expect(await hasRememberDb()).toBe(false)
+    expect(readRemembered(T0)).toBe('')
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe('')
+  })
+
+  it('保存还没做完就清除：最后一定是清掉的', async () => {
+    const saving = rememberLogin(ACCOUNT, PW, T0)
+    const clearing = clearRemembered()
+    expect(localStorage.length).toBe(0) // localStorage 当场清
+    expect(await saving).toBe(false)
+    await clearing
+    expect(await hasRememberDb()).toBe(false)
+  })
+
+  it('读取还没做完就清除：读不到密码（去掉勾以后不能再把密码填回去）', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    const loading = loadRememberedPassword(ACCOUNT, T0)
+    const clearing = clearRemembered()
+    expect(await loading).toBe('')
+    await clearing
+    expect(await hasRememberDb()).toBe(false)
+  })
+
+  it('清除之后再保存：存的是新的', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    void clearRemembered()
+    expect(await rememberLogin('acct-2', 'pw-another-0002', T0)).toBe(true)
+    expect(await loadRememberedPassword('acct-2', T0)).toBe('pw-another-0002')
+  })
+})
+
+describe('老版本的数据（做法 A 只存了账号名）', () => {
+  it('按「记了账号、没有密码」处理：账号读得到，密码为空，不报错；从这次打开起算 30 天', async () => {
+    localStorage.setItem(REMEMBER_KEY, ACCOUNT)
+    expect(readRemembered(T0)).toBe(ACCOUNT)
+    expect(localStorage.getItem(REMEMBER_AT_KEY)).toBe(String(T0))
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe('')
+    expect(await hasRememberDb()).toBe(false)
+    expect(readRemembered(T0 + 29 * DAY)).toBe(ACCOUNT)
+    expect(readRemembered(T0 + 31 * DAY)).toBe('')
+  })
+
+  it('登录一次后就存上密码', async () => {
+    localStorage.setItem(REMEMBER_KEY, ACCOUNT)
+    readRemembered(T0)
+    expect(await rememberLogin(ACCOUNT, PW, T0 + 1)).toBe(true)
+    expect(await loadRememberedPassword(ACCOUNT, T0 + 2)).toBe(PW)
+  })
+})
+
+describe('存储或加密接口不可用：不报错，退回只记账号', () => {
+  const expectAccountOnly = async () => {
+    expect(await rememberLogin(ACCOUNT, PW, T0)).toBe(false)
+    expect(readRemembered(T0)).toBe(ACCOUNT)
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe('')
+    expect(webStorage()).not.toContain(PW)
+    await expect(clearRemembered()).resolves.toBeUndefined()
+    expect(readRemembered(T0)).toBe('')
+  }
+  it('没有 IndexedDB', async () => {
+    vi.stubGlobal('indexedDB', undefined)
+    await expectAccountOnly()
+  })
+  it('没有加密接口（非 https 页面没有 crypto.subtle）', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    await expectAccountOnly()
+    expect(await hasRememberDb()).toBe(false)
+  })
+  it('IndexedDB 一打开就抛错（部分浏览器的无痕模式）', async () => {
+    vi.stubGlobal('indexedDB', { open: () => { throw new DOMException('denied', 'SecurityError') }, deleteDatabase: () => { throw new DOMException('denied', 'SecurityError') } })
+    await expectAccountOnly()
+  })
+  it('IndexedDB 打开后一直不应答：等 15 秒放弃，不卡住后面的操作', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const never = () => ({})
+    vi.stubGlobal('indexedDB', { open: never, deleteDatabase: never })
+    let saved: boolean | undefined
+    void rememberLogin(ACCOUNT, PW, T0).then((ok) => { saved = ok })
+    // 加密是真异步（不走假时钟），所以一小步一小步推进，直到保存给出结果
+    for (let i = 0; i < 400 && saved === undefined; i++) { await vi.advanceTimersByTimeAsync(100); await crypto.subtle.digest('SHA-256', new Uint8Array(1)) }
+    expect(saved).toBe(false)
+    expect(readRemembered(T0)).toBe(ACCOUNT)
+    // 后面的清除也能排上、做完
+    let cleared = false
+    void clearRemembered().then(() => { cleared = true })
+    for (let i = 0; i < 400 && !cleared; i++) await vi.advanceTimersByTimeAsync(100)
+    expect(cleared).toBe(true)
+  })
+  it('加密失败、写库失败：不留旧密码', async () => {
+    await rememberLogin('acct-0', 'pw-old-00000000', T0)
+    vi.spyOn(crypto.subtle, 'encrypt').mockRejectedValueOnce(new Error('boom'))
+    expect(await rememberLogin(ACCOUNT, PW, T0)).toBe(false)
+    expect(await hasRememberDb()).toBe(false)
+    expect(readRemembered(T0)).toBe(ACCOUNT)
+  })
+  it('localStorage 不可用：什么都不记，也不抛错', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    expect(await rememberLogin('acct-2', 'pw-another-0002', T0)).toBe(false)
+    expect(await hasRememberDb()).toBe(false)
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('denied') })
+    expect(readRemembered(T0)).toBe('')
+    await expect(clearRemembered()).resolves.toBeUndefined()
+  })
+})
+
+describe('脱敏名单', () => {
+  it('解出来的密码在内存期间，报错文案里出现原文会被换成 ***；登录页离开后不再登记', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    expect(redact(`bad ${PW}`)).toBe(`bad ${PW}`) // 保存做完就不留在内存名单里
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe(PW)
+    expect(redact(`bad ${PW}`)).toBe('bad ***')
+    forgetRememberedSecret()
+    expect(redact(`bad ${PW}`)).toBe(`bad ${PW}`)
+  })
+  it('保存过程中也在名单里', async () => {
+    const saving = rememberLogin(ACCOUNT, PW, T0)
+    expect(redact(`bad ${PW}`)).toBe('bad ***')
+    await saving
+  })
+})
+
+describe('文案和键名', () => {
+  it('取消勾选的提示不再提浏览器；键都用 hjc- 前缀', () => {
+    expect(REMEMBER_OFF_HINT).toBe('已不再记住')
+    for (const k of [REMEMBER_KEY, REMEMBER_AT_KEY, REMEMBER_DB]) expect(k.startsWith('hjc-')).toBe(true)
+    expect(REMEMBER_KEY).toBe('hjc-remember-account') // 老版本的键，不能改
   })
 })
 

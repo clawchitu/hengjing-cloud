@@ -3,17 +3,31 @@ import { expect, expectToast, test } from './fixtures'
 
 const PW = 'demo-pass-0001'
 const dump = () => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })
+/** 「记住密码」在 IndexedDB 里存的东西（真实浏览器的 IndexedDB 和 Web Crypto）；没有库返回 null，不会顺手建库 */
+const secret = async () => {
+  if (!(await indexedDB.databases()).some((d) => d.name === 'hjc-remember')) return null
+  const db = await new Promise<IDBDatabase>((res, rej) => { const r = indexedDB.open('hjc-remember'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
+  try {
+    if (!db.objectStoreNames.contains('secret')) return { empty: true as const }
+    const row = await new Promise<{ account: string; at: number; key: CryptoKey; iv: Uint8Array; ct: ArrayBuffer } | undefined>((res, rej) => { const r = db.transaction('secret').objectStore('secret').get('current'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
+    if (!row) return { empty: true as const }
+    const text = (b: ArrayBuffer) => String.fromCharCode(...new Uint8Array(b))
+    const exportable = await crypto.subtle.exportKey('raw', row.key).then(() => true, () => false)
+    return { empty: false as const, account: row.account, extractable: row.key.extractable, exportable, algorithm: row.key.algorithm.name, text: JSON.stringify(row) + text(row.ct) + text(row.iv.buffer as ArrayBuffer) }
+  } finally { db.close() }
+}
 
-test.describe('记住密码（演示模式只记账号名）', () => {
+test.describe('记住密码（演示模式；页面自己加密保存）', () => {
   test.beforeEach(async ({ page }) => {
     await page.route('**/api/login', (r) => r.fulfill({ json: { ok: true, role: 'dealer', username: 'cosyhome' } }))
   })
 
-  test('默认不勾；勾上登录后只记账号名，存储里没有密码', async ({ page }) => {
+  test('默认不勾、没有说明文字；勾上登录 → 重开登录页账号密码都已填好、不自动登录 → 点登录能进；存储里没有明文密码', async ({ page }) => {
     await page.goto('/login')
     const box = page.getByRole('checkbox')
     await expect(box).toHaveAttribute('aria-checked', 'false')
-    await expect(page.locator('#remember-hint')).toBeVisible()
+    await expect(page.locator('#remember-hint')).toHaveText('')
+    await expect(page.locator('.login-form')).not.toContainText('浏览器')
     await page.getByPlaceholder('请输入用户名').fill('cosyhome')
     await page.getByPlaceholder('请输入密码').fill(PW)
     await box.focus(); await page.keyboard.press('Space')
@@ -21,23 +35,78 @@ test.describe('记住密码（演示模式只记账号名）', () => {
     await page.getByRole('button', { name: '登 录' }).click()
     await expect(page).toHaveURL(/\/home$/)
     expect(await page.evaluate(() => localStorage.getItem('hjc-remember-account'))).toBe('cosyhome')
+    await expect.poll(async () => (await page.evaluate(secret))?.empty).toBe(false)
+    const s = await page.evaluate(secret)
+    expect(s).toMatchObject({ account: 'cosyhome', extractable: false, exportable: false, algorithm: 'AES-GCM' })
+    expect(s!.empty === false && s!.text).not.toContain(PW)
     expect(await page.evaluate(dump)).not.toContain(PW)
+    expect(await page.evaluate(() => document.cookie)).not.toContain(PW)
+
+    // 关掉浏览器再打开：登录态没了（sessionStorage），记住的还在
+    await page.evaluate(() => sessionStorage.clear())
+    await page.goto('/login')
+    await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('cosyhome')
+    await expect(page.getByPlaceholder('请输入密码')).toHaveValue(PW)
+    await expect(page.getByPlaceholder('请输入密码')).toHaveAttribute('type', 'password')
+    await expect(page.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true')
+    await expect(page.locator('#remember-hint')).toHaveText('')
+    await expect(page).toHaveURL(/\/login$/)
+    await page.getByRole('button', { name: '登 录' }).click()
+    await expect(page).toHaveURL(/\/home$/)
   })
 
-  test('记住过：账号预填、默认勾上、密码框为空；去掉勾立刻不记并给出说明', async ({ page }) => {
+  test('记住过：去掉勾立刻清掉账号和密码，同一行提示「已不再记住」；重开都是空的', async ({ page }) => {
+    await page.goto('/login')
+    await page.getByPlaceholder('请输入用户名').fill('cosyhome')
+    await page.getByPlaceholder('请输入密码').fill(PW)
+    await page.getByRole('checkbox').click()
+    await page.getByRole('button', { name: '登 录' }).click()
+    await expect(page).toHaveURL(/\/home$/)
+    await expect.poll(async () => (await page.evaluate(secret))?.empty).toBe(false)
+    await page.evaluate(() => sessionStorage.clear())
+    await page.goto('/login')
+    await expect(page.getByPlaceholder('请输入密码')).toHaveValue(PW)
+    const box = page.getByRole('checkbox')
+    await expect(box).toHaveAttribute('aria-checked', 'true')
+    await box.click()
+    await expect(page.locator('#remember-hint')).toHaveText('已不再记住')
+    expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('hjc-remember')))).toEqual([])
+    await expect.poll(() => page.evaluate(secret)).toBeNull()
+    await page.reload()
+    await expect(page.getByRole('checkbox')).toHaveAttribute('aria-checked', 'false')
+    await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('')
+    await expect(page.getByPlaceholder('请输入密码')).toHaveValue('')
+    await expect(page.locator('#remember-hint')).toHaveText('')
+  })
+
+  test('老版本只存了账号名：账号预填、勾着、密码为空、没有报错；登录一次后就存上密码', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
     await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('hjc-remember-account', 'cosyhome'); sessionStorage.setItem('seeded', '1') } })
     await page.goto('/login')
     await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('cosyhome')
+    await expect(page.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true')
     await expect(page.getByPlaceholder('请输入密码')).toHaveValue('')
-    const box = page.getByRole('checkbox')
-    await expect(box).toHaveAttribute('aria-checked', 'true')
     await expect(page).toHaveURL(/\/login$/)
-    await box.click()
-    await expect(page.locator('#remember-hint')).toContainText('已不再记住')
-    expect(await page.evaluate(() => localStorage.getItem('hjc-remember-account'))).toBeNull()
-    await page.reload()
-    await expect(page.getByPlaceholder('请输入用户名')).toHaveValue('')
-    await expect(page.getByRole('checkbox')).toHaveAttribute('aria-checked', 'false')
+    await page.getByPlaceholder('请输入密码').fill(PW)
+    await page.getByRole('button', { name: '登 录' }).click()
+    await expect(page).toHaveURL(/\/home$/)
+    await expect.poll(async () => (await page.evaluate(secret))?.empty).toBe(false)
+    expect(errors).toEqual([])
+  })
+
+  test('手机窄屏（360 宽）：勾选框和「已不再记住」在同一行，不超出表单', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('hjc-remember-account', 'cosyhome'); sessionStorage.setItem('seeded', '1') } })
+    await page.goto('/login')
+    await page.getByRole('checkbox').click()
+    const hint = page.locator('#remember-hint')
+    await expect(hint).toHaveText('已不再记住')
+    const [row, h, label] = await Promise.all([page.locator('.login-row').boundingBox(), hint.boundingBox(), page.locator('.login-row label').boundingBox()])
+    expect(h!.x).toBeGreaterThanOrEqual(label!.x + label!.width)
+    expect(h!.x + h!.width).toBeLessThanOrEqual(row!.x + row!.width + 0.5)
+    expect(Math.abs(h!.y + h!.height / 2 - (label!.y + label!.height / 2))).toBeLessThan(4)
   })
 })
 
