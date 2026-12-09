@@ -6,7 +6,9 @@ const dump = () => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...ses
 /** 「记住密码」在 IndexedDB 里存的东西（真实浏览器的 IndexedDB 和 Web Crypto）；没有库返回 null，不会顺手建库 */
 const secret = async () => {
   if (!(await indexedDB.databases()).some((d) => d.name === 'hjc-remember')) return null
-  const db = await new Promise<IDBDatabase>((res, rej) => { const r = indexedDB.open('hjc-remember'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
+  // 页面刚好在这一刻删了库的话，这次打开会变成「新建」：中止它，不留下自己建的空库
+  const db = await new Promise<IDBDatabase | null>((res) => { const r = indexedDB.open('hjc-remember'); r.onupgradeneeded = () => r.transaction!.abort(); r.onsuccess = () => res(r.result); r.onerror = (e) => { e.preventDefault(); res(null) } })
+  if (!db) return null
   try {
     if (!db.objectStoreNames.contains('secret')) return { empty: true as const }
     const row = await new Promise<{ account: string; at: number; key: CryptoKey; iv: Uint8Array; ct: ArrayBuffer } | undefined>((res, rej) => { const r = db.transaction('secret').objectStore('secret').get('current'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })

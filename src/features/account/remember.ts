@@ -33,11 +33,12 @@ const fresh = (at: unknown, now: number): at is number =>
   typeof at === 'number' && Number.isFinite(at) && at <= now + CLOCK_SKEW_MS && now - at <= REMEMBER_TTL_MS
 
 // 当前在内存里的记住的密码（刚解出来填进登录框的、正在保存的）：报错文案、日志里出现原文会被换成 ***
-let held: string[] = []
-registerSecrets(() => held)
+let heldLoaded = ''
+let heldSaving: string[] = []
+registerSecrets(() => [heldLoaded, ...heldSaving])
 
-/** 登录页离开时调用：不再把解出来的密码留在内存名单里 */
-export function forgetRememberedSecret(): void { held = [] }
+/** 登录页离开时调用：不再把解出来的密码留在内存名单里（正在保存的那份等保存做完自己撤） */
+export function forgetRememberedSecret(): void { heldLoaded = '' }
 
 // 每次保存、清除都加一：排在后面的读取 / 保存发现自己已经过时就作废（比如刚去掉勾，之前发起的读取不能再把密码填回去）
 let gen = 0
@@ -49,6 +50,18 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   return p
 }
 
+class TimeoutError extends Error {}
+/** 浏览器的存储 / 加密调用一直不返回时，到点按失败处理，让队列里后面的操作（尤其是清除）能接着做 */
+function limit<T>(p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new TimeoutError('timeout')), IDB_TIMEOUT_MS)
+    p.then((v) => { clearTimeout(timer); resolve(v) }, (e) => { clearTimeout(timer); reject(e) })
+  })
+}
+
+/** 只给测试用：等排队中的保存 / 读取 / 清除都做完 */
+export function __settleRememberForTests(): Promise<void> { return enqueue(async () => undefined) }
+
 const idb = (): IDBFactory | undefined => { try { return globalThis.indexedDB ?? undefined } catch { return undefined } }
 const subtle = (): SubtleCrypto | undefined => { try { return globalThis.crypto?.subtle ?? undefined } catch { return undefined } }
 
@@ -57,7 +70,7 @@ function openDb(): Promise<IDBDatabase> {
     const f = idb()
     if (!f) return reject(new Error('indexedDB unavailable'))
     let late = false
-    const timer = setTimeout(() => { late = true; reject(new Error('indexedDB timeout')) }, IDB_TIMEOUT_MS)
+    const timer = setTimeout(() => { late = true; reject(new TimeoutError('indexedDB timeout')) }, IDB_TIMEOUT_MS)
     const req = f.open(REMEMBER_DB, 1)
     req.onupgradeneeded = () => { req.result.createObjectStore(STORE) }
     req.onsuccess = () => {
@@ -76,12 +89,12 @@ function openDb(): Promise<IDBDatabase> {
 async function withStore<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const db = await openDb()
   try {
-    return await new Promise<T>((resolve, reject) => {
+    return await limit(new Promise<T>((resolve, reject) => {
       const tx = db.transaction(STORE, mode)
       const req = run(tx.objectStore(STORE))
       tx.oncomplete = () => resolve(req.result)
       tx.onerror = tx.onabort = () => reject(tx.error ?? req.error ?? new Error('indexedDB transaction failed'))
-    })
+    }))
   } finally { db.close() }
 }
 
@@ -106,7 +119,7 @@ function dropDb(): Promise<void> {
  */
 export function clearRemembered(): Promise<void> {
   gen++
-  held = []
+  heldLoaded = ''
   try { localStorage.removeItem(REMEMBER_KEY); localStorage.removeItem(REMEMBER_AT_KEY) } catch { /* 存储不可用 */ }
   return enqueue(dropDb)
 }
@@ -128,6 +141,12 @@ export function readRemembered(now = Date.now()): string {
   return account
 }
 
+/** localStorage 里记的还是不是这一次保存写的（别的标签页可能已经清掉或换了账号；每个标签页的 gen 各算各的，管不到） */
+function stillMine(account: string, now: number): boolean {
+  try { return localStorage.getItem(REMEMBER_KEY) === account && localStorage.getItem(REMEMBER_AT_KEY) === String(now) } catch { return false }
+}
+const nothingRemembered = (): boolean => { try { return !localStorage.getItem(REMEMBER_KEY) } catch { return true } }
+
 const bytes = (s: string) => new TextEncoder().encode(s)
 const algo = (iv: Uint8Array<ArrayBuffer>, account: string): AesGcmParams => ({ name: 'AES-GCM', iv, additionalData: bytes(account) })
 
@@ -146,25 +165,29 @@ export function rememberLogin(account: string, password: string, now = Date.now(
     return clearRemembered().then(() => false)
   }
   if (!password) return enqueue(dropDb).then(() => false)
-  held = [password]
+  heldSaving = [...heldSaving, password]
   return enqueue(async () => {
     try {
       if (g !== gen) return false
       const s = subtle()
       if (!s || !idb()) throw new Error('unavailable')
-      const key = await s.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+      const key = await limit(s.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']))
       const iv = crypto.getRandomValues(new Uint8Array(12))
-      const ct = await s.encrypt(algo(iv, account), key, bytes(password))
-      if (g !== gen) return false
+      const ct = await limit(s.encrypt(algo(iv, account), key, bytes(password)))
+      // 这期间本标签页清过 / 又存过，或别的标签页清掉、换了账号：这次不写
+      if (g !== gen || !stillMine(account, now)) return false
       const row: SecretRow = { v: 1, account, at: now, key, iv, ct }
       await withStore('readwrite', (st) => st.put(row, ROW))
+      // 写库的这一小会儿里别的标签页去掉了勾：把刚写的删掉
+      if (nothingRemembered()) { await dropDb(); return false }
       return true
     } catch {
       // 存不上：库里不能留着上一次（可能是别的账号）的密码
       await dropDb()
       return false
     } finally {
-      if (g === gen) held = []
+      const at = heldSaving.indexOf(password)
+      if (at >= 0) heldSaving = heldSaving.filter((_, k) => k !== at)
     }
   })
 }
@@ -178,26 +201,31 @@ const isRow = (r: unknown): r is SecretRow => {
 
 /**
  * 读出记住的密码，给登录页预填。account 是 readRemembered() 读到的账号名。
- * 没存过、账号对不上、过期、解不开、存储或加密接口不可用 → 返回空字符串（库里不能用的东西顺手删掉），不抛错。
+ * 没存过、账号对不上、过期、解不开、存储或加密接口不可用 → 返回空字符串，不抛错。
+ * 库里的东西确定不能用（形状不对、账号对不上、过期、解不开）才删；只是这一次读不出来不删。
  */
 export function loadRememberedPassword(account: string, now = Date.now()): Promise<string> {
   if (!account) return Promise.resolve('')
   const g = gen
   return enqueue(async () => {
+    const s = subtle()
+    if (g !== gen || !s || !idb()) return ''
+    let row: unknown
+    // 这一次读不出来（存储临时打不开、超时）：这次不填，存着的不动，下次打开再读
+    try { row = await withStore<unknown>('readonly', (st) => st.get(ROW)) } catch { return '' }
+    // 没存过密码（老版本的数据、上次没存上）也删库：不留空库
+    if (!isRow(row) || row.account !== account || !fresh(row.at, now)) { await dropDb(); return '' }
+    let password: string
     try {
-      const s = subtle()
-      if (g !== gen || !s || !idb()) return ''
-      const row = await withStore<unknown>('readonly', (st) => st.get(ROW))
-      // 没存过密码（老版本的数据、上次没存上）也删库：不留空库
-      if (!isRow(row) || row.account !== account || !fresh(row.at, now)) { await dropDb(); return '' }
-      const password = new TextDecoder().decode(await s.decrypt(algo(row.iv, account), row.key, row.ct))
-      if (g !== gen) return ''
-      held = [password]
-      return password
-    } catch {
-      await dropDb()
+      password = new TextDecoder().decode(await limit(s.decrypt(algo(row.iv, account), row.key, row.ct)))
+    } catch (e) {
+      // 解不开（密文或账号名被改过）：删掉。只是超时不删
+      if (!(e instanceof TimeoutError)) await dropDb()
       return ''
     }
+    if (g !== gen) return ''
+    heldLoaded = password
+    return password
   })
 }
 

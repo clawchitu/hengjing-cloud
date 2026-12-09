@@ -4,7 +4,7 @@ import 'fake-indexeddb/auto'
 import { IDBFactory as FakeIDBFactory } from 'fake-indexeddb'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { createElement } from 'react'
+import { createElement, StrictMode } from 'react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { toast as sonner } from 'sonner'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -20,8 +20,8 @@ import { Guard, LoginRoute } from '../app/routes'
 import Layout from '../components/Layout'
 import { __resetCurrentForTests } from '../data/org/current'
 import { __resetSessionViewForTests } from '../data/session'
-import { takeLoginHandoff } from '../features/account/handoff'
-import { clearRemembered, loadRememberedPassword, readRemembered, rememberLogin, REMEMBER_AT_KEY, REMEMBER_KEY, REMEMBER_OFF_HINT, REMEMBER_TTL_MS } from '../features/account/remember'
+import { PASSWORD_CHANGED_NOTICE, setLoginHandoff, takeLoginHandoff } from '../features/account/handoff'
+import { __settleRememberForTests, clearRemembered, loadRememberedPassword, readRemembered, rememberLogin, REMEMBER_AT_KEY, REMEMBER_KEY, REMEMBER_OFF_HINT, REMEMBER_TTL_MS } from '../features/account/remember'
 import { hasRememberDb, rawRow, rawText } from '../features/account/idbTestHelpers'
 import Password from './Password'
 import { PASSWORD_TEXT } from './passwordSchema'
@@ -50,8 +50,9 @@ function backend(extra: Routes_ = {}) {
   })
 }
 function Where() { return createElement('div', { 'data-testid': 'where' }, useLocation().pathname) }
-function mount(path: string) {
-  render(createElement(QueryClientProvider, { client: createQueryClient() }, createElement(AppProvider, null,
+function mount(path: string, strict = false) {
+  const wrap = (el: ReturnType<typeof createElement>) => (strict ? createElement(StrictMode, null, el) : el)
+  render(wrap(createElement(QueryClientProvider, { client: createQueryClient() }, createElement(AppProvider, null,
     createElement(MemoryRouter, { initialEntries: [path] },
       createElement(Where),
       createElement(Routes, null,
@@ -59,7 +60,15 @@ function mount(path: string) {
         createElement(Route, { element: createElement(Guard, null, createElement(OrgGate, null, createElement(Layout))) },
           createElement(Route, { path: '/home', element: createElement('div', { 'data-testid': 'page' }, '首页内容') }),
           createElement(Route, { path: '/password', element: createElement(Password) }),
-        ))))))
+        )))))))
+}
+/** 把解密卡住（模拟密码还没读出来），返回放行函数 */
+function gateDecrypt() {
+  let release = () => {}
+  const gate = new Promise<void>((r) => { release = r })
+  const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
+  const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...a) => { await gate; return decrypt(...a) })
+  return { release: () => release(), spy }
 }
 /** 打开登录页并等会话恢复判定完（没有已存令牌 → 显示登录表单） */
 async function openLogin() { mount('/login'); await screen.findByRole('checkbox'); await tick() }
@@ -82,7 +91,7 @@ async function expectNoPassword(logged: () => string, ...passwords: string[]) {
   }
 }
 /** 等「记住密码」排队中的保存 / 清除做完（页面不等它们，测试要等） */
-const settleRemember = () => act(async () => { await loadRememberedPassword('') ; await tick(0) })
+const settleRemember = () => act(async () => { await __settleRememberForTests(); await tick(0) })
 const storageDump = () => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })
 const input = (label: string) => screen.getByLabelText(label) as HTMLInputElement
 const type = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } })
@@ -254,11 +263,7 @@ describe('登录页：记住密码（做法 B：页面自己加密保存）', ()
   it('密码还没读出来就去掉勾：不会再把密码填回去', async () => {
     backend()
     await rememberLogin(ACCOUNT, OLD)
-    // 把解密卡住，等去掉勾以后再放行
-    let release = () => {}
-    const gate = new Promise<void>((r) => { release = r })
-    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
-    const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...a) => { await gate; return decrypt(...a) })
+    const { release, spy } = gateDecrypt()
     await openLogin()
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
     expect(input('密码').value).toBe('')
@@ -267,6 +272,47 @@ describe('登录页：记住密码（做法 B：页面自己加密保存）', ()
     await tick(); await settleRemember()
     expect(checked()).toBe(false)
     expect(input('密码').value).toBe('')
+    expect(await hasRememberDb()).toBe(false)
+  })
+
+  it('密码还没读出来用户已自己输了密码：不覆盖', async () => {
+    backend(); await rememberLogin(ACCOUNT, OLD)
+    const g = gateDecrypt()
+    await openLogin()
+    await waitFor(() => expect(g.spy).toHaveBeenCalledTimes(1))
+    type(input('密码'), 'typed-by-user-01')
+    g.release(); await tick(); await settleRemember()
+    expect(input('密码').value).toBe('typed-by-user-01')
+  })
+
+  it('密码还没读出来用户已改了账号：不填', async () => {
+    backend(); await rememberLogin(ACCOUNT, OLD)
+    const g = gateDecrypt()
+    await openLogin()
+    await waitFor(() => expect(g.spy).toHaveBeenCalledTimes(1))
+    type(input('用户名'), 'someone-else')
+    g.release(); await tick(); await settleRemember()
+    expect(input('密码').value).toBe('')
+  })
+
+  it('修改密码后带着账号回到登录页：不读、不填记住的密码', async () => {
+    backend(); await rememberLogin(ACCOUNT, OLD)
+    const spy = vi.spyOn(crypto.subtle, 'decrypt')
+    setLoginHandoff({ account: ACCOUNT, notice: PASSWORD_CHANGED_NOTICE })
+    await openLogin(); await settleRemember()
+    expect(input('用户名').value).toBe(ACCOUNT)
+    expect(input('密码').value).toBe('')
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('React 严格模式（开发环境组件挂两次）：照常预填；去掉勾照常清掉', async () => {
+    backend(); await rememberLogin(ACCOUNT, OLD)
+    mount('/login', true); await screen.findByRole('checkbox'); await tick()
+    expect(input('用户名').value).toBe(ACCOUNT)
+    await waitFor(() => expect(input('密码').value).toBe(OLD))
+    fireEvent.click(remember())
+    await settleRemember()
+    expect(localStorage.getItem(REMEMBER_KEY)).toBeNull()
     expect(await hasRememberDb()).toBe(false)
   })
 

@@ -187,6 +187,41 @@ describe('清除（去掉勾、不勾登录、修改密码成功都走这里）'
   })
 })
 
+describe('两个标签页（各自一份内存状态，共用同一份存储）', () => {
+  /** 卡住加密：返回放行函数 */
+  function gateEncrypt() {
+    let release = () => {}
+    const gate = new Promise<void>((r) => { release = r })
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle)
+    const spy = vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...a) => { await gate; return encrypt(...a) })
+    return { release: () => release(), spy }
+  }
+  it('A 保存途中 B 去掉勾：A 不再写库，最后是清掉的', async () => {
+    const g = gateEncrypt()
+    const saving = rememberLogin(ACCOUNT, PW, T0)
+    await vi.waitFor(() => expect(g.spy).toHaveBeenCalledTimes(1))
+    vi.resetModules()
+    const tabB = await import('./remember')
+    await tabB.clearRemembered()
+    g.release()
+    expect(await saving).toBe(false)
+    expect(localStorage.length).toBe(0)
+    expect(await hasRememberDb()).toBe(false)
+  })
+  it('A 保存途中 B 换了账号保存：A 不覆盖 B 存的', async () => {
+    const g = gateEncrypt()
+    const saving = rememberLogin(ACCOUNT, PW, T0)
+    await vi.waitFor(() => expect(g.spy).toHaveBeenCalledTimes(1))
+    vi.resetModules()
+    const tabB = await import('./remember')
+    localStorage.setItem(REMEMBER_KEY, 'acct-2'); localStorage.setItem(REMEMBER_AT_KEY, String(T0 + 5))
+    g.release()
+    expect(await saving).toBe(false)
+    expect(tabB.readRemembered(T0 + 6)).toBe('acct-2')
+    expect(await rawRow()).toBeUndefined()
+  })
+})
+
 describe('老版本的数据（做法 A 只存了账号名）', () => {
   it('按「记了账号、没有密码」处理：账号读得到，密码为空，不报错；从这次打开起算 30 天', async () => {
     localStorage.setItem(REMEMBER_KEY, ACCOUNT)
@@ -244,6 +279,46 @@ describe('存储或加密接口不可用：不报错，退回只记账号', () =
     for (let i = 0; i < 400 && !cleared; i++) await vi.advanceTimersByTimeAsync(100)
     expect(cleared).toBe(true)
   })
+  it('读取时 IndexedDB 临时打不开一次：这次读到空，存着的密码不删，下次照常读到', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    const real = globalThis.indexedDB
+    let n = 0
+    vi.stubGlobal('indexedDB', {
+      open: (...a: [string, number]) => { if (n++ === 0) throw new DOMException('transient', 'UnknownError'); return real.open(...a) },
+      deleteDatabase: (name: string) => real.deleteDatabase(name), databases: () => real.databases(),
+    })
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe('')
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe(PW)
+  })
+  it('读取时 IndexedDB 这一次一直不应答：等到点放弃，存着的密码不删', async () => {
+    await rememberLogin(ACCOUNT, PW, T0)
+    const real = globalThis.indexedDB
+    let n = 0
+    vi.stubGlobal('indexedDB', {
+      open: (...a: [string, number]) => (n++ === 0 ? {} : real.open(...a)),
+      deleteDatabase: (name: string) => real.deleteDatabase(name), databases: () => real.databases(),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let first: string | undefined
+    void loadRememberedPassword(ACCOUNT, T0).then((v) => { first = v })
+    for (let i = 0; i < 400 && first === undefined; i++) await vi.advanceTimersByTimeAsync(100)
+    expect(first).toBe('')
+    vi.useRealTimers()
+    expect(await loadRememberedPassword(ACCOUNT, T0)).toBe(PW)
+  })
+  it('加密调用一直不返回：到点按没存上处理，后面的清除照样做完', async () => {
+    vi.spyOn(crypto.subtle, 'encrypt').mockReturnValueOnce(new Promise(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let saved: boolean | undefined
+    let cleared = false
+    void rememberLogin(ACCOUNT, PW, T0).then((ok) => { saved = ok })
+    void clearRemembered().then(() => { cleared = true })
+    for (let i = 0; i < 400 && !cleared; i++) { await vi.advanceTimersByTimeAsync(100); await crypto.subtle.digest('SHA-256', new Uint8Array(1)) }
+    expect(saved).toBe(false)
+    expect(cleared).toBe(true)
+    vi.useRealTimers()
+    expect(await hasRememberDb()).toBe(false)
+  })
   it('加密失败、写库失败：不留旧密码', async () => {
     await rememberLogin('acct-0', 'pw-old-00000000', T0)
     vi.spyOn(crypto.subtle, 'encrypt').mockRejectedValueOnce(new Error('boom'))
@@ -272,10 +347,13 @@ describe('脱敏名单', () => {
     forgetRememberedSecret()
     expect(redact(`bad ${PW}`)).toBe(`bad ${PW}`)
   })
-  it('保存过程中也在名单里', async () => {
+  it('保存过程中也在名单里；登录页这时离开（forgetRememberedSecret）不会把它提前撤掉', async () => {
     const saving = rememberLogin(ACCOUNT, PW, T0)
     expect(redact(`bad ${PW}`)).toBe('bad ***')
+    forgetRememberedSecret()
+    expect(redact(`bad ${PW}`)).toBe('bad ***')
     await saving
+    expect(redact(`bad ${PW}`)).toBe(`bad ${PW}`)
   })
 })
 
