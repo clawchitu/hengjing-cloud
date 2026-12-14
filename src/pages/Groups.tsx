@@ -68,8 +68,8 @@ export default function Groups() {
   // 改动文档「集成项目」两条：移除新建集成项目、新建项目、编辑（这些功能在其他平台实现）；经销商选择合并为可搜索下拉
   const dealerPick = isAdmin ? <DealerSelect dealers={dealersQ} value={dealerId} onChange={(id) => { setDealerId(id); pickGroup('') }} /> : null
   // 后台刷新失败（有旧数据）：提示数据可能已过期（演示数据不会出现）
-  const stale = groupsQ.staleError || projectsQ.staleError
-  const staleHint = stale && <div role="status" className="orange" style={{ fontSize: 12.5, marginTop: 4 }}>集成项目或项目列表刷新失败，数据可能已过期<Button variant="link" onClick={() => { groupsQ.refetch(); projectsQ.refetch() }}>重试</Button></div>
+  const stale = groupsQ.staleError || projectsQ.staleError || (expiredOn && expiredQ.staleError)
+  const staleHint = stale && <div role="status" className="orange" style={{ fontSize: 12.5, marginTop: 4 }}>集成项目或项目列表刷新失败，数据可能已过期<Button variant="link" onClick={() => { groupsQ.refetch(); projectsQ.refetch(); if (expiredOn) expiredQ.refetch() }}>重试</Button></div>
   if (!g) {
     // 空、加载、失败三态（平台账号先要有经销商）
     const failed = groupsQ.status === 'error' ? groupsQ : projectsQ.status === 'error' ? projectsQ : null
@@ -168,8 +168,9 @@ export default function Groups() {
                       ? <span role="alert" className="red">滤网到期的项目读取失败：{expiredQ.error?.message || defaultText('server')} <Button variant="link" onClick={expiredQ.refetch}>重试</Button></span>
                       : <span role="status" className="faint"><Icon icon={faSpinner} spin /> 正在查找滤网到期的项目…</span>}
                   </TableCell></TableRow>
-                ) : !list.length && expiredOn ? (
-                  <TableRow><TableCell colSpan={8} className="faint text-center" role="status">这个集成项目里没有滤网到期的项目</TableCell></TableRow>
+                ) : !list.length && expiredOn && projectsQ.status === 'success' ? (
+                  // 完整项目列表还没读到时不下结论；有别的筛选条件时说「没有符合条件的」，不说集成项目里没有
+                  <TableRow><TableCell colSpan={8} className="faint text-center" role="status">{pq || areaV !== '全部区域' || st !== '全部' ? '没有符合条件的滤网到期项目' : '这个集成项目里没有滤网到期的项目'}</TableCell></TableRow>
                 ) : shown.map((p) => {
                   const life = filterLifeView(p.filterLife), off = offlineDuration(p, now)
                   return (

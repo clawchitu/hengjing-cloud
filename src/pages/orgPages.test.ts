@@ -181,6 +181,7 @@ describe('Groups（真实数据形状）', () => {
     d.release(); gate = null
     expect(await screen.findByRole('alert', {}, { timeout: 4000 })).toHaveProperty('textContent', expect.stringContaining('滤网到期的项目读取失败：后端出错'))
     expect(screen.queryByText('寿命正常')).toBeNull()
+    expect(screen.queryByText(/共 \d+ 条/)).toBeNull()
     expect(filtered().at(-1)!.body).toEqual({ special_fields: ['filterot'] })
     fail = false
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
@@ -198,12 +199,42 @@ describe('Groups（真实数据形状）', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '离线' })) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '在线' })) })
     await act(async () => { fireEvent.change(screen.getByPlaceholderText('项目名称 / ID'), { target: { value: '100001' } }) })
-    expect(screen.getByText('这个集成项目里没有滤网到期的项目')).toBeTruthy()
+    expect(screen.getByText('没有符合条件的滤网到期项目')).toBeTruthy()
     await act(async () => { fireEvent.change(screen.getByPlaceholderText('项目名称 / ID'), { target: { value: '' } }) })
     // 切回全部：三个都在
     await pick('滤网：全部')
     expect(screen.getByText('寿命正常')).toBeTruthy()
     expect(screen.queryByText('这个集成项目里没有滤网到期的项目')).toBeNull()
+  })
+
+  it('滤网到期筛选：换筛选回到第 1 页；加载中不显示分页', async () => {
+    const projects = Array.from({ length: 8 }, (_, i) => ({ id: `q${i}`, code: String(200000 + i), name: `项目${i}`, online: true, filter_life: [{ life: 50 }] }))
+    let rel: (() => void) | null = null
+        backend({
+      '/ctrl/projects': async (c) => {
+        if ((c.body as { special_fields?: unknown }).special_fields === undefined) return json({ project_entities: projects })
+        await new Promise<void>((r) => { rel = r })
+        return json({ project_entities: [projects[7]] })
+      },
+      '/integrated-projects': () => json({ entities: [{ ...GROUPS[0], project_ids: projects.map((p) => p.id) }] }),
+    })
+    await signIn('u', 'pw', true)
+    mount(createElement(Groups))
+    await screen.findByText('项目0')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '2' })) })
+    expect(screen.getByText('项目7')).toBeTruthy()
+    expect(screen.getByText(/共 8 条，显示 7-8/)).toBeTruthy()
+    const pick = async (name: string) => {
+      await act(async () => { fireEvent.click(screen.getByRole('combobox', { name: '滤网' })) })
+      await act(async () => { fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name })) })
+    }
+    await pick('滤网到期')
+    await screen.findByText('正在查找滤网到期的项目…')
+    expect(screen.queryByText(/共 \d+ 条/)).toBeNull()
+    await act(async () => { rel!() })
+    await screen.findByText('项目7')
+    // 只有 1 条，换了筛选回到第 1 页
+    expect(screen.getByText(/共 1 条，显示 1-1/)).toBeTruthy()
   })
 
   it('项目显示 code 和应用名称（appName），空集成项目的在线比例不出现 NaN', async () => {
