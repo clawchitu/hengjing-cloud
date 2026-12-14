@@ -37,7 +37,7 @@ export const orgKeys = {
   user: (userKey: string | null) => ['org', userKey] as const,
   dealers: (userKey: string | null) => ['org', userKey, 'dealers'] as const,
   groups: (userKey: string | null, dealerId: string | null) => ['org', userKey, 'groups', dealerId] as const,
-  projects: (userKey: string | null, filter: ProjectFilter) => ['org', userKey, 'projects', { onlyOnline: !!filter.onlyOnline }] as const,
+  projects: (userKey: string | null, filter: ProjectFilter) => ['org', userKey, 'projects', { onlyOnline: !!filter.onlyOnline, filterExpired: !!filter.filterExpired }] as const,
   apps: (userKey: string | null) => ['org', userKey, 'apps'] as const,
   stat: (userKey: string | null) => ['org', userKey, 'stat'] as const,
   frequent: (userKey: string | null, tick: number) => ['org', userKey, 'frequent', tick] as const,
@@ -120,10 +120,10 @@ export function useIntegratedProjects(opts: { dealerId?: string; enabled?: boole
 }
 
 /** 项目列表（POST /ctrl/projects，一次取全部），含在线状态 online 与应用编码 programCode（app_code） */
-export function useProjects(filter: ProjectFilter = {}): Loadable<Project[]> {
+export function useProjects(filter: ProjectFilter = {}, opts: { enabled?: boolean } = {}): Loadable<Project[]> {
   const { userKey } = useOrgCtx()
-  const f = { onlyOnline: !!filter.onlyOnline }
-  return useOrgQuery<Project[]>(orgKeys.projects(userKey, f), (c, s) => orgSource().projects(c, f, s), (c) => mockOrg.projects(c, f), NONE)
+  const f = { onlyOnline: !!filter.onlyOnline, filterExpired: !!filter.filterExpired }
+  return useOrgQuery<Project[]>(orgKeys.projects(userKey, f), (c, s) => orgSource().projects(c, f, s), (c) => mockOrg.projects(c, f), NONE, opts.enabled ?? true)
 }
 
 const NO_APPS: Record<string, string> = {}

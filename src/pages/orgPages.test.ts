@@ -144,6 +144,68 @@ describe('Groups（真实数据形状）', () => {
     } finally { date.mockRestore(); interval.mockRestore() }
   })
 
+  it('滤网到期筛选（12/14）：只在选中时请求 special_fields ["filterot"]，按后端结果筛当前集成项目；空、加载失败、重试、切回全部', async () => {
+    const projects = [
+      { id: 'a', code: '100001', name: '寿命正常', online: true, filter_life: [{ life: 80 }] },
+      { id: 'b', code: '100002', name: '寿命到期', online: true, filter_life: [{ name: '没有 life' }] },
+      { id: 'c', code: '100003', name: '另一个到期', filter_life: [{ life: -3 }] },
+    ]
+    let fail = true
+    let gate: Promise<void> | null = null
+    const be = backend({
+      '/ctrl/projects': async (c) => {
+        const sf = (c.body as { special_fields?: unknown }).special_fields
+        if (sf === undefined) return json({ project_entities: projects })
+        if (gate) await gate
+        if (fail) return json({ code: 13, message: '后端出错' }, 400)
+        // 后端按自己的口径筛：b 的 life 没编码（= 0）也算到期；还会返回不在这个集成项目里的项目
+        return json({ project_entities: [projects[1], projects[2], { id: 'zz', code: '999', name: '别的项目' }] })
+      },
+      '/integrated-projects': () => json({ entities: [{ ...GROUPS[0], project_ids: projects.map((p) => p.id) }] }),
+    })
+    await signIn('u', 'pw', true)
+    mount(createElement(Groups))
+    await screen.findByText('寿命正常')
+    const filtered = () => be.callsTo('/ctrl/projects').filter((c) => (c.body as { special_fields?: unknown }).special_fields !== undefined)
+    // 没选时不请求
+    expect(filtered()).toHaveLength(0)
+    const pick = async (name: string) => {
+      await act(async () => { fireEvent.click(screen.getByRole('combobox', { name: '滤网' })) })
+      await act(async () => { fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name })) })
+    }
+    // 先失败：提示 + 重试，不把全部项目当筛选结果显示
+    const d = deferred(); gate = d.gate
+    await pick('滤网到期')
+    expect(await screen.findByText('正在查找滤网到期的项目…')).toBeTruthy()
+    expect(screen.queryByText('寿命正常')).toBeNull()
+    d.release(); gate = null
+    expect(await screen.findByRole('alert', {}, { timeout: 4000 })).toHaveProperty('textContent', expect.stringContaining('滤网到期的项目读取失败：后端出错'))
+    expect(screen.queryByText('寿命正常')).toBeNull()
+    expect(filtered().at(-1)!.body).toEqual({ special_fields: ['filterot'] })
+    fail = false
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })) })
+    await screen.findByText('寿命到期')
+    expect(screen.getByText('另一个到期')).toBeTruthy()
+    expect(screen.queryByText('寿命正常')).toBeNull()
+    // 不在当前集成项目里的不显示
+    expect(screen.queryByText('别的项目')).toBeNull()
+    expect(screen.getByText(/共 2 条/)).toBeTruthy()
+    // 和在线筛选叠加：在线 + 到期 → 只剩 b
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '在线' })) })
+    expect(screen.queryByText('另一个到期')).toBeNull()
+    expect(screen.getByText('寿命到期')).toBeTruthy()
+    // 叠加后没有结果：说明是这个集成项目里没有
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '离线' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '在线' })) })
+    await act(async () => { fireEvent.change(screen.getByPlaceholderText('项目名称 / ID'), { target: { value: '100001' } }) })
+    expect(screen.getByText('这个集成项目里没有滤网到期的项目')).toBeTruthy()
+    await act(async () => { fireEvent.change(screen.getByPlaceholderText('项目名称 / ID'), { target: { value: '' } }) })
+    // 切回全部：三个都在
+    await pick('滤网：全部')
+    expect(screen.getByText('寿命正常')).toBeTruthy()
+    expect(screen.queryByText('这个集成项目里没有滤网到期的项目')).toBeNull()
+  })
+
   it('项目显示 code 和应用名称（appName），空集成项目的在线比例不出现 NaN', async () => {
     backend()
     await signIn('u', 'pw', true)

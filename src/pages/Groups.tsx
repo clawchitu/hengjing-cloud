@@ -23,6 +23,9 @@ import { PROGRAMS } from '../api'
 const NO_AREA = '未设置区域'
 const areaOf = (p: { area: string }) => p.area || NO_AREA
 const pctOf = (on: number, total: number) => (total ? (on / total) * 100 : 0)
+/** 滤网筛选（12/14 需求）：滤网到期 = 寿命 ≤ 0%，由后端按 special_fields filterot 筛（不用本页显示的寿命自己算） */
+const FILTER_OPTS = ['滤网：全部', '滤网到期'] as const
+type FilterOpt = (typeof FILTER_OPTS)[number]
 
 export default function Groups() {
   const nav = useNavigate()
@@ -47,10 +50,17 @@ export default function Groups() {
   const [pq, setPq] = useState('')
   const [area, setArea] = useState('全部区域')
   const [st, setSt] = useState<'全部' | '在线' | '离线'>('全部')
+  const [flt, setFlt] = useState<FilterOpt>('滤网：全部')
+  const expiredOn = flt === '滤网到期'
+  // 只在选了「滤网到期」时才请求；结果是后端筛出的项目，这里只用它的 id 和当前集成项目的项目取交集
+  const expiredQ = useProjects({ filterExpired: true }, { enabled: expiredOn })
+  const expiredIds = new Set(expiredQ.data.map((p) => p.id))
+  // 滤网到期的列表还没读到 / 读取失败：表格不显示「全部」冒充筛选结果
+  const expiredWait = expiredOn && expiredQ.status !== 'success'
   const [page, setPage] = useState(1)
   // 切换经销商 / 集成项目时区域筛选回到「全部区域」（新集成项目里可能没有原来的区域）；重复点当前组不动筛选
   const pickGroup = (id: string) => { if (id !== gid) { setGid(id); setArea('全部区域') } }
-  useEffect(() => setPage(1), [gid, pq, area, st])
+  useEffect(() => setPage(1), [gid, pq, area, st, flt])
   // 离线时长按渲染时的本机时间算；页面一直开着时每分钟重算一次（不发请求）
   const [, recalc] = useReducer((n: number) => n + 1, 0)
   useEffect(() => { const t = setInterval(recalc, 60_000); return () => clearInterval(t) }, [])
@@ -87,7 +97,7 @@ export default function Groups() {
   const areaV = areas.includes(area) ? area : '全部区域'
   // 同名集成项目用序号区分，不显示编码（S13 走查）
   const gnames = seqNames(groups, (x) => x.name, (x) => x.id)
-  const list = inG.filter((p) => (!pq || (p.name + p.code).toLowerCase().includes(pq.toLowerCase())) && (areaV === '全部区域' || areaOf(p) === areaV) && (st === '全部' || (st === '在线') === p.online))
+  const list = inG.filter((p) => (!pq || (p.name + p.code).toLowerCase().includes(pq.toLowerCase())) && (areaV === '全部区域' || areaOf(p) === areaV) && (st === '全部' || (st === '在线') === p.online) && (!expiredOn || expiredIds.has(p.id)))
   const SIZE = 6
   const shown = list.slice((page - 1) * SIZE, page * SIZE)
   const now = Date.now()
@@ -142,13 +152,25 @@ export default function Groups() {
                   <SelectTrigger aria-label="区域" sizer={areas} />
                   <SelectContent>{areas.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
                 </Select>
+                <Select value={flt} onValueChange={(v) => setFlt(v as FilterOpt)}>
+                  <SelectTrigger aria-label="滤网" sizer={[...FILTER_OPTS]} />
+                  <SelectContent>{FILTER_OPTS.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
+                </Select>
                 <Seg value={st} options={['全部', '在线', '离线']} onChange={setSt} />
               </div>
             </CardHeader>
             <Table>
               <TableHeader><TableRow><TableHead>项目名称</TableHead><TableHead>项目ID</TableHead><TableHead>区域</TableHead><TableHead>是否在线</TableHead><TableHead>滤网寿命</TableHead><TableHead>版本号</TableHead><TableHead>程序</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
               <TableBody>
-                {shown.map((p) => {
+                {expiredWait ? (
+                  <TableRow><TableCell colSpan={8} className="text-center">
+                    {expiredQ.status === 'error'
+                      ? <span role="alert" className="red">滤网到期的项目读取失败：{expiredQ.error?.message || defaultText('server')} <Button variant="link" onClick={expiredQ.refetch}>重试</Button></span>
+                      : <span role="status" className="faint"><Icon icon={faSpinner} spin /> 正在查找滤网到期的项目…</span>}
+                  </TableCell></TableRow>
+                ) : !list.length && expiredOn ? (
+                  <TableRow><TableCell colSpan={8} className="faint text-center" role="status">这个集成项目里没有滤网到期的项目</TableCell></TableRow>
+                ) : shown.map((p) => {
                   const life = filterLifeView(p.filterLife), off = offlineDuration(p, now)
                   return (
                   <TableRow key={p.id} className={p.id === projectId ? 'cur-row' : ''}>
@@ -165,7 +187,7 @@ export default function Groups() {
                 })}
               </TableBody>
             </Table>
-            <Pager total={list.length} page={page} size={SIZE} onPage={setPage} label={<>共 {list.length} 条，显示 {list.length ? (page - 1) * SIZE + 1 : 0}-{Math.min(page * SIZE, list.length)}</>} />
+            {!expiredWait && <Pager total={list.length} page={page} size={SIZE} onPage={setPage} label={<>共 {list.length} 条，显示 {list.length ? (page - 1) * SIZE + 1 : 0}-{Math.min(page * SIZE, list.length)}</>} />}
           </Card>
         </div>
       </div>

@@ -64,9 +64,10 @@ interface Opts { signal?: AbortSignal }
 /**
  * POST /ctrl/projects：项目列表与在线筛选（后端 11/24 答复，已实测）。
  * 不传 page_options 返回全部（limit 实测无上限）；onlyOnline=true 只返回在线项目。
+ * filterExpired=true 只返回滤网到期（寿命 ≤ 0%）的项目：special_fields 传 "filterot"（12/14 需求、接口文档；测试服只读实测 433 → 2）。
  */
-export async function getCtrlProjects(req: { onlyOnline?: boolean } = {}, opts: Opts = {}): Promise<ProjectEntity[]> {
-  const body = req.onlyOnline ? { only_online: true } : {}
+export async function getCtrlProjects(req: { onlyOnline?: boolean; filterExpired?: boolean } = {}, opts: Opts = {}): Promise<ProjectEntity[]> {
+  const body = { ...(req.onlyOnline ? { only_online: true } : {}), ...(req.filterExpired ? { special_fields: ['filterot'] } : {}) }
   const r = await request<{ project_entities?: ProjectEntity[] }>('/ctrl/projects', { body, signal: opts.signal })
   return Array.isArray(r.project_entities) ? r.project_entities : []
 }

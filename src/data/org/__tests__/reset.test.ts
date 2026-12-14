@@ -32,7 +32,7 @@ function setup() {
   renderHook(() => useResetOnAccountChange(), { wrapper })
   const seed = () => {
     client.setQueryData(['ctrl', 200, 'p1', null], { data: ['上一个账号的房间'] })
-    client.setQueryData(['org', 'user:' + meId, 'projects', { onlyOnline: false }], [{ id: 'p1' }])
+    client.setQueryData(['org', 'user:' + meId, 'projects', { onlyOnline: false, filterExpired: false }], [{ id: 'p1' }])
   }
   const cached = () => client.getQueryCache().getAll().length
   return { client, seed, cached }
@@ -92,11 +92,11 @@ describe('账号变化清缓存', () => {
     await signIn('u', 'pw', true)
     const { client, seed } = setup()
     seed()
-    client.setQueryData(['org', 'user:u2', 'projects', { onlyOnline: false }], [{ id: 'p9' }])
+    client.setQueryData(['org', 'user:u2', 'projects', { onlyOnline: false, filterExpired: false }], [{ id: 'p9' }])
     meId = 'u2'
     await act(async () => { await signIn('v', 'pw', true) })
-    expect(client.getQueryData(['org', 'user:u2', 'projects', { onlyOnline: false }])).toEqual([{ id: 'p9' }])
-    expect(client.getQueryData(['org', 'user:u1', 'projects', { onlyOnline: false }])).toBeUndefined()
+    expect(client.getQueryData(['org', 'user:u2', 'projects', { onlyOnline: false, filterExpired: false }])).toEqual([{ id: 'p9' }])
+    expect(client.getQueryData(['org', 'user:u1', 'projects', { onlyOnline: false, filterExpired: false }])).toBeUndefined()
     expect(client.getQueryData(['ctrl', 200, 'p1', null])).toBeUndefined()
   })
 
