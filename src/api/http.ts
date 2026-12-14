@@ -285,7 +285,7 @@ export async function requestWrite<T>(op: WriteOp, projects: readonly WriteProje
   if (extra.length) throw new ApiError('write_blocked', `写请求体不能带字段：${extra.join('、')}`)
   if (copy.user_id !== undefined && typeof copy.user_id !== 'string') throw new ApiError('write_blocked', '写请求体 user_id 不是字符串')
   // 发送边界的枚举检查：直接调 requestWrite 也绕不过（201/203/204/206 与批量都经这里）
-  // 批量统一控制：新风 4 项只对 app_code 12 的项目放开，所以这里要看目标项目的应用类型（项目对象上的 programCode）
+  // 批量统一控制：新风 5 项只对 app_code 12 的项目放开，所以这里要看目标项目的应用类型（项目对象上的 programCode）
   assertWriteBodyEnums(op, copy.body, op === 'unified-ctrls-send' ? unifiedFormOfTargets(projects) : 'general')
   const payload = { ...copy, ...target }
   try {

@@ -52,6 +52,23 @@ export const UNIFIED_HUMIDITY_RANGE: Readonly<SetRange> = Object.freeze({ min: 4
 /** 控制类型（203 #6，同 204）：1 露点控制，0 湿度控制，-1 不变 */
 export const CONTROL_TYPE_DEW = 1
 export const CONTROL_TYPE_HUMIDITY = 0
+/** 风速（203 #9，12/14 新增，取值同新风页运行设置 204 / 210）：0 低，1 高，2 自动；不变传 -1（数值字段的规则） */
+export const WIND_SPEEDS: readonly number[] = Object.freeze([0, 1, 2])
+
+/**
+ * 独立空气系统各运行模式能选的控制类型（12/14 需求）：除湿 → 露点控制、湿度控制；供热、加湿 → 只有湿度控制；通风 → 不能选。
+ * 运行模式「不变」时不限制（不知道设备现在是什么模式），页面给提示，见 controlTypeHint
+ */
+export const AIR_MODE_CONTROL_TYPES: Readonly<Partial<Record<Mode, readonly number[]>>> = Object.freeze({
+  [Mode.OPERATION_MODE_DEHUMIDIFY]: Object.freeze([CONTROL_TYPE_DEW, CONTROL_TYPE_HUMIDITY]),
+  [Mode.OPERATION_MODE_HEATING]: Object.freeze([CONTROL_TYPE_HUMIDITY]),
+  [Mode.OPERATION_MODE_HUMIDIFY]: Object.freeze([CONTROL_TYPE_HUMIDITY]),
+  [Mode.OPERATION_MODE_VENTILATION]: Object.freeze([]),
+})
+/** 运行模式选了 mode 时，控制类型能选哪些；「不变」（0）和 air 表单以外的模式不限制，返回 null */
+export function controlTypesForMode(mode: number): readonly number[] | null {
+  return mode === MODE_UNCHANGED ? null : AIR_MODE_CONTROL_TYPES[mode as Mode] ?? null
+}
 
 const inRange = (v: number, r: SetRange) => v >= r.min && v <= r.max && Math.abs((v - r.min) / r.step - Math.round((v - r.min) / r.step)) < 1e-6
 
@@ -59,29 +76,34 @@ const inRange = (v: number, r: SetRange) => v >= r.min && v <= r.max && Math.abs
 export interface UnifiedValues {
   systemSwitch: number; systemMode: number; roomSwitch: number; roomTemp: number
   freshDehumidifierSwitch: number; controlType: number; dewPoint: number; humiditySet: number
+  windSpeed: number
 }
 
 /**
  * 统一控制一份指令的取值规则（纯函数；规则层 rules.ts、发送前 ctrl.ts、发送边界 guard.ts 共用同一份）。合规返回 null，否则返回原因。
- * - 新风 4 个字段：开关只能 -1 / 0 / 1；控制类型只能 -1 / 0 / 1；露点 -1 或 13–18 按 0.5；湿度 -1 或 40–60 按 1
+ * - 新风 5 个字段：开关只能 -1 / 0 / 1；控制类型只能 -1 / 0 / 1；露点 -1 或 13–18 按 0.5；湿度 -1 或 40–60 按 1；风速只能 -1 / 0 / 1 / 2
  * - 设了露点，控制类型必须是 1（露点控制）；设了湿度，控制类型必须是 0（湿度控制）（后端 12/8：设了露点或湿度，控制类型必传）
- * - 没有哪套表单同时有「房间开关 / 房间温度」和「新风 4 项」：两边都有改动的不发
- * - 改了新风 4 项的，运行模式只能是 air 表单的模式（或不变）；改了房间开关 / 温度的，只能是 general 表单的模式（nine 是它的子集）
- * - 给了 form（知道目标项目的应用类型）时再按这套表单查：air 不能带房间开关 / 温度，其他表单不能带新风 4 项，模式必须在这套表单里
+ * - 运行模式和控制类型（12/14 需求，AIR_MODE_CONTROL_TYPES）：供热、加湿只能湿度控制，通风不能带控制类型；模式不变不限制
+ * - 没有哪套表单同时有「房间开关 / 房间温度」和「新风 5 项」：两边都有改动的不发
+ * - 改了新风 5 项的，运行模式只能是 air 表单的模式（或不变）；改了房间开关 / 温度的，只能是 general 表单的模式（nine 是它的子集）
+ * - 给了 form（知道目标项目的应用类型）时再按这套表单查：air 不能带房间开关 / 温度，其他表单不能带新风 5 项，模式必须在这套表单里
  */
 export function checkUnifiedValues(q: Readonly<UnifiedValues>, form?: UnifiedForm): string | null {
   const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
-  for (const k of ['systemSwitch', 'roomSwitch', 'roomTemp', 'freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const) {
+  for (const k of ['systemSwitch', 'roomSwitch', 'roomTemp', 'freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet', 'windSpeed'] as const) {
     if (!num(q[k])) return `统一控制字段 ${k} 不是数字`
   }
   const sw = (v: number) => v === UNCHANGED || v === 0 || v === 1
   if (!sw(q.freshDehumidifierSwitch)) return `新风机开关取值无效：${q.freshDehumidifierSwitch}`
   if (!sw(q.controlType)) return `控制类型取值无效：${q.controlType}`
+  if (q.windSpeed !== UNCHANGED && !WIND_SPEEDS.includes(q.windSpeed)) return `风速取值无效：${q.windSpeed}`
   if (q.dewPoint !== UNCHANGED && !inRange(q.dewPoint, UNIFIED_DEW_RANGE)) return `露点设定须在 ${UNIFIED_DEW_RANGE.min}–${UNIFIED_DEW_RANGE.max} °C 之间、按 ${UNIFIED_DEW_RANGE.step} 步进：${q.dewPoint}`
   if (q.humiditySet !== UNCHANGED && !inRange(q.humiditySet, UNIFIED_HUMIDITY_RANGE)) return `湿度设定须在 ${UNIFIED_HUMIDITY_RANGE.min}–${UNIFIED_HUMIDITY_RANGE.max} %RH 之间、按 ${UNIFIED_HUMIDITY_RANGE.step} 步进：${q.humiditySet}`
   if (q.dewPoint !== UNCHANGED && q.controlType !== CONTROL_TYPE_DEW) return '设了露点，控制类型必须是露点控制'
   if (q.humiditySet !== UNCHANGED && q.controlType !== CONTROL_TYPE_HUMIDITY) return '设了湿度，控制类型必须是湿度控制'
-  const fresh = q.freshDehumidifierSwitch !== UNCHANGED || q.controlType !== UNCHANGED || q.dewPoint !== UNCHANGED || q.humiditySet !== UNCHANGED
+  const allowed = q.controlType === UNCHANGED ? null : controlTypesForMode(q.systemMode)
+  if (allowed && !allowed.includes(q.controlType)) return `运行模式 ${q.systemMode} 下不能选控制类型 ${q.controlType}`
+  const fresh = q.freshDehumidifierSwitch !== UNCHANGED || q.controlType !== UNCHANGED || q.dewPoint !== UNCHANGED || q.humiditySet !== UNCHANGED || q.windSpeed !== UNCHANGED
   const room = q.roomSwitch !== UNCHANGED || q.roomTemp !== UNCHANGED
   if (fresh && room) return '房间开关、房间温度和新风设置不能在同一份指令里'
   const modeIn = (f: UnifiedForm) => q.systemMode === MODE_UNCHANGED || UNIFIED_FORM_MODES[f].includes(q.systemMode as Mode)
@@ -89,7 +111,7 @@ export function checkUnifiedValues(q: Readonly<UnifiedValues>, form?: UnifiedFor
   if (room && !modeIn('general')) return `运行模式 ${q.systemMode} 不是有房间的应用类型的模式`
   if (form) {
     if (form === 'air' && room) return '独立空气系统没有房间开关和房间温度设定'
-    if (form !== 'air' && fresh) return '该应用类型没有新风机开关、控制类型、露点、湿度设置'
+    if (form !== 'air' && fresh) return '该应用类型没有新风机开关、控制类型、露点、湿度、风速设置'
     if (!modeIn(form)) return `运行模式 ${q.systemMode} 不是该应用类型的模式`
   }
   return null

@@ -368,17 +368,19 @@ describe('三套表单', () => {
     expect(screen.queryByRole('group', { name: '新风机开关' })).toBeNull()
   })
 
-  it('app_code 12：系统开关、运行模式（除湿、供热、加湿、通风、不变）、新风机开关、控制类型；没有房间开关和房间温度', async () => {
+  it('app_code 12：系统开关、运行模式（除湿、供热、加湿、通风、不变）、新风机开关、控制类型、风速；没有房间开关和房间温度', async () => {
     await openAir()
     expect(modeNames()).toEqual(['除湿', '供热', '加湿', '通风', '不变'])
     expect(screen.getByRole('group', { name: '运行模式' }).getAttribute('data-form')).toBe('air')
     expect(within(screen.getByRole('group', { name: '系统开关' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['开启', '关闭', '不变'])
     expect(within(screen.getByRole('group', { name: '新风机开关' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['开启', '关闭', '不变'])
     expect(within(screen.getByRole('group', { name: '控制类型' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['露点控制', '湿度控制', '不变'])
+    expect(within(screen.getByRole('group', { name: '风速' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['低', '高', '自动', '不变'])
+    expect(inGroupBtn('风速', '不变').getAttribute('aria-pressed')).toBe('true')
     expect(screen.queryByRole('group', { name: '房间开关' })).toBeNull()
     expect(screen.queryByTestId('temp-box')).toBeNull()
     // 默认都是「不变」；控制类型不变时没有露点、湿度的设定框
-    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '风速不变', '执行方式立即执行'])
     expect(screen.queryByRole('slider')).toBeNull()
     expect(screen.getByTestId('control-type-note').textContent).toBe(TEXT.controlTypeNone)
     expect(document.body.textContent).not.toMatch(BANNED)
@@ -391,7 +393,7 @@ describe('三套表单', () => {
     const text = await confirmSend(be)
     expect(text).toContain('新风机开关关闭')
     expect(text).not.toMatch(/房间|温度/)
-    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 0, controlType: -1, dewPoint: -1, humiditySet: -1 })
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 0, controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: -1 })
     expect((be.callsTo('/ctrl/unified-ctrls-send')[0].body as { project_ids: string[] }).project_ids).toEqual(['p2'])
   })
 
@@ -403,17 +405,18 @@ describe('三套表单', () => {
     expect(screen.queryByRole('slider', { name: '湿度设定' })).toBeNull()
     expect(keep().getAttribute('aria-checked')).toBe('true')
     expect(screen.getByRole('button', { name: '升高露点设定' }).hasAttribute('disabled')).toBe(true)
-    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型露点控制', '露点设定不变', '执行方式立即执行'])
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型露点控制', '露点设定不变', '风速不变', '执行方式立即执行'])
     const text = await confirmSend(be)
     expect(text).toContain('控制类型露点控制')
     expect(text).not.toContain('露点设定')
-    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: -1, controlType: 1, dewPoint: -1, humiditySet: -1 })
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: -1, controlType: 1, dewPoint: -1, humiditySet: -1, windSpeed: -1 })
   })
 
-  it('app_code 12：新旧一起改（系统开、供热、新风机开、露点控制 15.5）：确认框全列出，请求体一致', async () => {
+  it('app_code 12：新旧一起改（系统开、除湿、新风机开、露点控制 15.5、风速自动）：确认框全列出，请求体一致', async () => {
     const be = await openAir()
     await click(inGroupBtn('系统开关', '开启'))
-    await click(inGroupBtn('运行模式', '供热'))
+    // 露点控制只在除湿下能选（12/14）
+    await click(inGroupBtn('运行模式', '除湿'))
     await click(inGroupBtn('新风机开关', '开启'))
     await click(inGroupBtn('控制类型', '露点控制'))
     await click(keep())
@@ -422,11 +425,12 @@ describe('三套表单', () => {
     for (let i = 0; i < 12; i++) await click(screen.getByRole('button', { name: '升高露点设定' }))
     expect(screen.getByRole('slider', { name: '露点设定' }).getAttribute('aria-valuenow')).toBe('18')
     for (let i = 0; i < 5; i++) await click(screen.getByRole('button', { name: '降低露点设定' }))
-    expect(pvRows()).toEqual(['系统开关开启', '运行模式供热', '新风机开关开启', '控制类型露点控制', '露点设定15.5°C', '执行方式立即执行'])
+    await click(inGroupBtn('风速', '自动'))
+    expect(pvRows()).toEqual(['系统开关开启', '运行模式除湿', '新风机开关开启', '控制类型露点控制', '露点设定15.5°C', '风速自动', '执行方式立即执行'])
     const text = await confirmSend(be)
-    for (const t of ['系统开关开启', '运行模式供热', '新风机开关开启', '控制类型露点控制', '露点设定15.5 °C']) expect(text, t).toContain(t)
+    for (const t of ['系统开关开启', '运行模式除湿', '新风机开关开启', '控制类型露点控制', '露点设定15.5 °C', '风速自动']) expect(text, t).toContain(t)
     expect(text).not.toContain(TEXT.tempOffNote)
-    expect(sentQuery(be)).toEqual({ systemSwitch: 1, systemMode: 9, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 1, controlType: 1, dewPoint: 15.5, humiditySet: -1 })
+    expect(sentQuery(be)).toEqual({ systemSwitch: 1, systemMode: 5, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 1, controlType: 1, dewPoint: 15.5, humiditySet: -1, windSpeed: 2 })
   })
 
   it('app_code 12：湿度控制 + 湿度 51（40–60、步长 1）：控制类型发 0、湿度 51、露点 -1', async () => {
@@ -440,18 +444,22 @@ describe('三套表单', () => {
     await click(screen.getByRole('button', { name: '升高湿度设定' }))
     const text = await confirmSend(be)
     for (const t of ['运行模式加湿', '控制类型湿度控制', '湿度设定51 %RH']) expect(text, t).toContain(t)
-    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 11, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: -1, controlType: 0, dewPoint: -1, humiditySet: 51 })
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 11, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: -1, controlType: 0, dewPoint: -1, humiditySet: 51, windSpeed: -1 })
   })
 
-  it('app_code 12：下发成功后新风表单也清回「不变」（露点、湿度回默认并保持不变），已选项目保留', async () => {
+  it('app_code 12：下发成功后新风表单也清回「不变」（露点、湿度回默认并保持不变，风速回「不变」），已选项目保留', async () => {
     const be = await openAir()
     await click(inGroupBtn('新风机开关', '关闭'))
     await click(inGroupBtn('控制类型', '露点控制'))
     await click(keep())
     await click(screen.getByRole('button', { name: '升高露点设定' }))
+    await click(inGroupBtn('风速', '高'))
     await confirmSend(be)
+    expect(sentQuery(be)).toMatchObject({ windSpeed: 1 })
     await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
-    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '风速不变', '执行方式立即执行'])
+    expect(inGroupBtn('风速', '不变').getAttribute('aria-pressed')).toBe('true')
+    expect(inGroupBtn('风速', '高').getAttribute('aria-pressed')).toBe('false')
     expect(screen.getByRole('checkbox', { name: '独立空气系统测试' }).getAttribute('aria-checked')).toBe('true')
     // 再选露点控制：设定框回到默认（保持不变、15）
     await click(inGroupBtn('控制类型', '露点控制'))
@@ -465,7 +473,7 @@ describe('三套表单', () => {
     await click(keep())
     await click(inGroupBtn('控制类型', '不变'))
     expect(screen.queryByRole('slider')).toBeNull()
-    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '风速不变', '执行方式立即执行'])
     // 没有任何改动：不弹确认框
     await click(sendBtn())
     await tick(30)
@@ -473,6 +481,117 @@ describe('三套表单', () => {
     await click(inGroupBtn('控制类型', '湿度控制'))
     await confirmSend(be)
     expect(sentQuery(be)).toMatchObject({ controlType: 0, dewPoint: -1, humiditySet: -1 })
+  })
+
+  // 12/14 需求：风速（203 #9）
+  it('app_code 12：风速选「高」→ 预览、确认框列出风速，请求里 wind_speed = 1，其余都是 -1（模式 0）', async () => {
+    const be = await openAir()
+    await click(inGroupBtn('风速', '高'))
+    expect(inGroupBtn('风速', '高').getAttribute('aria-pressed')).toBe('true')
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '风速高', '执行方式立即执行'])
+    const text = await confirmSend(be)
+    expect(text).toContain('风速高')
+    expect(text).not.toMatch(/房间|温度|露点|湿度/)
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: -1, controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: 1 })
+    expect((be.callsTo('/ctrl/unified-ctrls-send')[0].body as { project_ids: string[] }).project_ids).toEqual(['p2'])
+  })
+
+  it('app_code 12：风速选「低」→ 发出明确的 0（字节里写了 tag + 0，不是漏带），确认框写「风速低」', async () => {
+    const be = await openAir()
+    await click(inGroupBtn('风速', '低'))
+    const text = await confirmSend(be)
+    expect(text).toContain('风速低')
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH, windSpeed: 0 })
+    const raw = [...atob((be.callsTo('/ctrl/unified-ctrls-send')[0].body as { body: string }).body)].map((c) => c.charCodeAt(0))
+    expect(raw.slice(-2)).toEqual([0x48, 0x00])
+  })
+
+  // 12/14 需求：控制类型跟着运行模式
+  const ctlBtns = () => within(screen.getByRole('group', { name: '控制类型' })).getAllByRole('button').map((b) => [b.textContent, b.hasAttribute('disabled')])
+  const modeNote = () => screen.queryByTestId('control-type-mode-note')?.textContent ?? null
+
+  it('app_code 12：运行模式「通风」→ 露点控制、湿度控制都置灰，提示「通风模式不能选控制类型」；其他新风项照常能发', async () => {
+    const be = await openAir()
+    expect(ctlBtns()).toEqual([['露点控制', false], ['湿度控制', false], ['不变', false]])
+    expect(modeNote()).toBeNull()
+    await click(inGroupBtn('运行模式', '通风'))
+    expect(ctlBtns()).toEqual([['露点控制', true], ['湿度控制', true], ['不变', false]])
+    expect(modeNote()).toBe('通风模式不能选控制类型')
+    // 置灰的按钮点了也没用
+    await click(inGroupBtn('控制类型', '露点控制'))
+    expect(pvRows()).toContain('控制类型不变')
+    await click(inGroupBtn('风速', '自动'))
+    await confirmSend(be)
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 4, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH, windSpeed: 2 })
+  })
+
+  it.each(['供热', '加湿'])('app_code 12：运行模式「%s」→ 只有露点控制置灰，湿度控制能选、能发', async (mode) => {
+    const be = await openAir()
+    await click(inGroupBtn('运行模式', mode))
+    expect(ctlBtns()).toEqual([['露点控制', true], ['湿度控制', false], ['不变', false]])
+    expect(modeNote()).toBe(TEXT.humidityOnlyInMode(mode))
+    await click(inGroupBtn('控制类型', '湿度控制'))
+    await confirmSend(be)
+    expect(sentQuery(be)).toMatchObject({ systemMode: mode === '供热' ? 9 : 11, controlType: 0, dewPoint: -1, humiditySet: -1 })
+  })
+
+  it('app_code 12：运行模式「除湿」→ 两种控制类型都能选，没有模式提示', async () => {
+    await openAir()
+    await click(inGroupBtn('运行模式', '除湿'))
+    expect(ctlBtns()).toEqual([['露点控制', false], ['湿度控制', false], ['不变', false]])
+    await click(inGroupBtn('控制类型', '露点控制'))
+    expect(modeNote()).toBeNull()
+    await click(inGroupBtn('控制类型', '湿度控制'))
+    expect(modeNote()).toBeNull()
+  })
+
+  it('app_code 12：先选露点控制、调好露点，再把运行模式换成「供热」→ 控制类型回到「不变」，露点不下发', async () => {
+    const be = await openAir()
+    await click(inGroupBtn('控制类型', '露点控制'))
+    await click(keep())
+    await click(screen.getByRole('button', { name: '升高露点设定' }))
+    expect(pvRows()).toContain('露点设定15.5°C')
+    await click(inGroupBtn('运行模式', '供热'))
+    expect(inGroupBtn('控制类型', '不变').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByRole('slider', { name: '露点设定' })).toBeNull()
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式供热', '新风机开关不变', '控制类型不变', '风速不变', '执行方式立即执行'])
+    // 换回除湿再选露点控制：露点回到「保持不变」，不会带出刚才调过的 15.5
+    await click(inGroupBtn('运行模式', '除湿'))
+    await click(inGroupBtn('控制类型', '露点控制'))
+    expect(pvRows()).toContain('露点设定不变')
+    await click(inGroupBtn('运行模式', '供热'))
+    const text = await confirmSend(be)
+    expect(text).not.toMatch(/露点|控制类型/)
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 9, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })
+  })
+
+  it('app_code 12：湿度控制下把运行模式换成「通风」→ 控制类型回到「不变」；换成「供热」则保留湿度控制', async () => {
+    await openAir()
+    await click(inGroupBtn('运行模式', '除湿'))
+    await click(inGroupBtn('控制类型', '湿度控制'))
+    await click(inGroupBtn('运行模式', '供热'))
+    expect(inGroupBtn('控制类型', '湿度控制').getAttribute('aria-pressed')).toBe('true')
+    await click(inGroupBtn('运行模式', '通风'))
+    expect(inGroupBtn('控制类型', '不变').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByRole('slider', { name: '湿度设定' })).toBeNull()
+  })
+
+  it.each([
+    ['露点控制', TEXT.controlTypeDewOnly, '该控制类型仅在除湿模式下生效', 1],
+    ['湿度控制', TEXT.controlTypeHumidityOnly, '该控制类型仅在除湿、供热、加湿模式下生效', 0],
+  ] as const)('app_code 12：运行模式「不变」+「%s」→ 提示只在哪些模式下生效，照常能发', async (label, text, literal, value) => {
+    const be = await openAir()
+    expect(text).toBe(literal)
+    await click(inGroupBtn('控制类型', label))
+    expect(modeNote()).toBe(literal)
+    // 选了模式就不再提示（除湿两种都行）；换回「不变」提示回来
+    await click(inGroupBtn('运行模式', '除湿'))
+    expect(modeNote()).toBeNull()
+    await click(inGroupBtn('运行模式', '不变'))
+    expect(modeNote()).toBe(literal)
+    const dlg = await confirmSend(be)
+    expect(dlg).toContain('控制类型' + label)
+    expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH, controlType: value })
   })
 
   it('切换集成项目换了表单：不在新表单里的模式回到「不变」，不在表单里的设置清空（来回都是）', async () => {
@@ -484,13 +603,15 @@ describe('三套表单', () => {
     await click(inGroupBtn('系统开关', '开启'))
     await pickGroup('独立空气系统')
     // 夏季不在 air 表单里；系统开关两套表单都有，保留
-    expect(pvRows()).toEqual(['系统开关开启', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
+    expect(pvRows()).toEqual(['系统开关开启', '运行模式不变', '新风机开关不变', '控制类型不变', '风速不变', '执行方式立即执行'])
     await click(inGroupBtn('运行模式', '供热'))
     await click(inGroupBtn('新风机开关', '开启'))
-    await click(inGroupBtn('控制类型', '露点控制'))
+    // 供热只能选湿度控制（12/14）
+    await click(inGroupBtn('控制类型', '湿度控制'))
     await click(keep())
+    await click(inGroupBtn('风速', '低'))
     await pickGroup('五恒集成项目')
-    // 供热不在通用表单里；之前的房间开关、温度已清空，新风项也不会带过来
+    // 供热不在通用表单里；之前的房间开关、温度已清空，新风项（含风速）也不会带过来
     expect(pvRows()).toEqual(['系统开关开启', '运行模式不变', '房间开关不变', '温度设定不变', '执行方式立即执行'])
     expect(keep().getAttribute('aria-checked')).toBe('true')
     await click(screen.getByText('测试项目0829'))
@@ -499,7 +620,8 @@ describe('三套表单', () => {
     await waitFor(() => expect(sendBtn().hasAttribute('disabled')).toBe(false))
     // 再切回 air：上次在 air 里选的新风项不会还在；刚才那次下发成功后表单已清空，系统开关也回到「不变」
     await pickGroup('独立空气系统')
-    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '执行方式立即执行'])
+    expect(pvRows()).toEqual(['系统开关不变', '运行模式不变', '新风机开关不变', '控制类型不变', '风速不变', '执行方式立即执行'])
+    expect(inGroupBtn('风速', '不变').getAttribute('aria-pressed')).toBe('true')
   })
 
   it('两套表单都有的模式（除湿、通风）切换后保留', async () => {

@@ -33,6 +33,9 @@ export const MODE_LABEL: Readonly<Partial<Record<Mode, string>>> = Object.freeze
 /** 一套表单的运行模式选项（不含 0「不变」），顺序同 UNIFIED_FORM_MODES */
 export const modeOptionsOf = (form: UnifiedForm): Array<{ value: Mode; label: string }> => UNIFIED_FORM_MODES[form].map((value) => ({ value, label: MODE_LABEL[value] ?? String(value) }))
 
+/** 风速（203 #9）的名称，同新风页运行设置：0 低，1 高，2 自动 */
+export const WIND_LABEL: Readonly<Record<number, string>> = Object.freeze({ 0: '低', 1: '高', 2: '自动' })
+
 /** 控制类型取值（203 #6，同新风运行设置 204）：1 露点控制，0 湿度控制 */
 export type ControlTypeValue = typeof CONTROL_TYPE_DEW | typeof CONTROL_TYPE_HUMIDITY
 
@@ -47,6 +50,7 @@ export const TEXT = {
   controlType: '控制类型',
   dewPoint: '露点设定',
   humiditySet: '湿度设定',
+  windSpeed: '风速',
   controlDew: '露点控制',
   controlHumidity: '湿度控制',
   dewUnit: ' °C',
@@ -81,7 +85,14 @@ export const TEXT = {
   badMode: '运行模式无效',
   modeNotForApp: '该应用类型没有这个运行模式',
   roomNotForApp: '该应用类型没有房间开关和房间温度设定',
-  freshNotForApp: '该应用类型没有新风机开关、控制类型、露点、湿度设置',
+  freshNotForApp: '该应用类型没有新风机开关、控制类型、露点、湿度、风速设置',
+  badWindSpeed: '风速取值无效',
+  controlTypeNotForMode: (mode: string) => `${mode}模式下不能选这个控制类型`,
+  /** 运行模式「不变」时选了控制类型：提示它只在哪些模式下生效（12/14 需求原文的例子：露点控制） */
+  controlTypeDewOnly: '该控制类型仅在除湿模式下生效',
+  controlTypeHumidityOnly: '该控制类型仅在除湿、供热、加湿模式下生效',
+  ventNoControlType: '通风模式不能选控制类型',
+  humidityOnlyInMode: (mode: string) => `${mode}模式只能选湿度控制`,
   badControlType: '控制类型取值无效',
   dewRange: (r: SetRange) => `露点设定须在 ${r.min}–${r.max} °C 之间、按 ${r.step} 步进`,
   humidityRange: (r: SetRange) => `湿度设定须在 ${r.min}–${r.max} %RH 之间、按 ${r.step} 步进`,

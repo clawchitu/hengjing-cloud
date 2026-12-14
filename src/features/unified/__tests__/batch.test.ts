@@ -371,15 +371,22 @@ describe('发送前复核：不过就整批不发', () => {
     expect(h.send).not.toHaveBeenCalled()
     expect([locked(P1), locked(P3)]).toEqual([false, false])
   })
-  it('app_code 12 的表单：新风 4 项进确认框和发出的指令；日志只记字段名', async () => {
+  it('app_code 12 的表单：新风 5 项进确认框和发出的指令；日志只记字段名', async () => {
     const h = setup({ replies: [{ records: [rec('p12', 2)] }] })
-    const st = h.batch.prepare(['p12'], { systemMode: 9, freshSwitch: 0, controlType: 1, dewPoint: 15.5 })
+    // 露点控制只在除湿下能选（12/14）；风速选「低」（0，真实指令）
+    const st = h.batch.prepare(['p12'], { systemMode: 5, freshSwitch: 0, controlType: 1, dewPoint: 15.5, windSpeed: 0 })
     expect(st).toMatchObject({ phase: 'confirming', errors: [] })
-    expect(st.items).toEqual([{ label: '运行模式', value: '供热' }, { label: '新风机开关', value: '关闭' }, { label: '控制类型', value: '露点控制' }, { label: '露点设定', value: '15.5 °C' }])
+    expect(st.items).toEqual([{ label: '运行模式', value: '除湿' }, { label: '新风机开关', value: '关闭' }, { label: '控制类型', value: '露点控制' }, { label: '露点设定', value: '15.5 °C' }, { label: '风速', value: '低' }])
     await h.batch.start()
-    expect(h.send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: 9, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 0, controlType: 1, dewPoint: 15.5, humiditySet: -1 })
-    expect(h.logs.find((e) => e.event === 'send')?.fields).toEqual(['systemMode', 'freshDehumidifierSwitch', 'controlType', 'dewPoint'])
+    expect(h.send.mock.calls[0][1]).toEqual({ systemSwitch: -1, systemMode: 5, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 0, controlType: 1, dewPoint: 15.5, humiditySet: -1, windSpeed: 0 })
+    expect(h.logs.find((e) => e.event === 'send')?.fields).toEqual(['systemMode', 'freshDehumidifierSwitch', 'controlType', 'dewPoint', 'windSpeed'])
     expect(JSON.stringify(h.logs)).not.toMatch(/15\.5/)
+  })
+  it('app_code 12：供热 + 露点控制（12/14 不允许）→ 停在校验，不进确认、不发', async () => {
+    const h = setup()
+    const st = h.batch.prepare(['p12'], { systemMode: 9, controlType: 1, dewPoint: 15.5 })
+    expect(st).toMatchObject({ phase: 'idle', errors: [TEXT.controlTypeNotForMode('供热')] })
+    expect(h.send).not.toHaveBeenCalled()
   })
   it('混选被拦时记一条 blocked（MIXED_FORMS）', () => {
     const h = setup()

@@ -172,8 +172,8 @@ describe('三套表单', () => {
   it('nine（9）：房间开关和房间温度照常可下发', () => {
     expect(validateUnified({ roomSwitch: 1, roomTemp: 24, systemMode: 8 }, NINE)).toEqual({ ok: true, query: q({ roomSwitch: 1, roomTemp: 24, systemMode: 8 }) })
   })
-  it.each([1, 8, 9, 4, 0])('app %s 没有新风 4 项：带任何一项都拒（FRESH_NOT_FOR_APP），不悄悄丢掉', (appCode) => {
-    for (const d of [{ freshSwitch: 1 }, { freshSwitch: 0 }, { controlType: 1 }, { controlType: 0 }, { controlType: 1, dewPoint: 15 }, { controlType: 0, humiditySet: 50 }, { systemSwitch: 1, freshSwitch: 1 }] as UnifiedDraft[]) {
+  it.each([1, 8, 9, 4, 0])('app %s 没有新风 5 项：带任何一项都拒（FRESH_NOT_FOR_APP），不悄悄丢掉', (appCode) => {
+    for (const d of [{ freshSwitch: 1 }, { freshSwitch: 0 }, { controlType: 1 }, { controlType: 0 }, { controlType: 1, dewPoint: 15 }, { controlType: 0, humiditySet: 50 }, { systemSwitch: 1, freshSwitch: 1 }, { windSpeed: 0 }, { windSpeed: 2 }, { systemSwitch: 1, windSpeed: 1 }] as UnifiedDraft[]) {
       expect(validateUnified(d, ctx({ appCode })), JSON.stringify(d)).toMatchObject({ ok: false, errors: [TEXT.freshNotForApp], issues: [{ code: 'FRESH_NOT_FOR_APP' }] })
     }
   })
@@ -184,10 +184,13 @@ describe('三套表单', () => {
     expect(validateUnified({ controlType: 0 }, AIR)).toEqual({ ok: true, query: q({ controlType: 0 }) })
     expect(validateUnified({ controlType: 1, dewPoint: 13.5 }, AIR)).toEqual({ ok: true, query: q({ controlType: 1, dewPoint: 13.5 }) })
     expect(validateUnified({ controlType: 0, humiditySet: 45 }, AIR)).toEqual({ ok: true, query: q({ controlType: 0, humiditySet: 45 }) })
+    // 风速：0（低）是真实指令，和 1、2 一样进 Query
+    for (const w of [0, 1, 2]) expect(validateUnified({ windSpeed: w }, AIR), String(w)).toEqual({ ok: true, query: q({ windSpeed: w }) })
   })
   it('air：新旧字段一起改，全部进 Query；房间开关和温度仍是 -1', () => {
-    const v = validateUnified({ systemSwitch: 1, systemMode: 9, freshSwitch: 1, controlType: 1, dewPoint: 16 }, AIR)
-    expect(v).toEqual({ ok: true, query: { systemSwitch: 1, systemMode: 9, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 1, controlType: 1, dewPoint: 16, humiditySet: -1 } })
+    // 露点控制只在除湿下能选（12/14），所以这里用除湿
+    const v = validateUnified({ systemSwitch: 1, systemMode: 5, freshSwitch: 1, controlType: 1, dewPoint: 16, windSpeed: 2 }, AIR)
+    expect(v).toEqual({ ok: true, query: { systemSwitch: 1, systemMode: 5, roomSwitch: -1, roomTemp: -1, freshDehumidifierSwitch: 1, controlType: 1, dewPoint: 16, humiditySet: -1, windSpeed: 2 } })
   })
   it('air：设了露点或湿度，控制类型必须是对应的那种（不变、另一种都拒）', () => {
     expect(errs({ dewPoint: 15 }, AIR)).toEqual([TEXT.dewNeedsControl])
@@ -219,25 +222,56 @@ describe('三套表单', () => {
     expect(errs({ freshSwitch: undefined, controlType: undefined, dewPoint: undefined, humiditySet: undefined }, AIR)).toEqual([TEXT.noChanges])
   })
   it('确认框（describeQuery）列出新字段：新旧一起改全列出，顺序固定', () => {
-    expect(describeQuery(q({ systemSwitch: 1, systemMode: 9, freshDehumidifierSwitch: 0, controlType: 1, dewPoint: 16 }))).toEqual([
-      { label: '系统开关', value: '开启' }, { label: '运行模式', value: '供热' }, { label: '新风机开关', value: '关闭' }, { label: '控制类型', value: '露点控制' }, { label: '露点设定', value: '16.0 °C' },
+    expect(describeQuery(q({ systemSwitch: 1, systemMode: 5, freshDehumidifierSwitch: 0, controlType: 1, dewPoint: 16, windSpeed: 1 }))).toEqual([
+      { label: '系统开关', value: '开启' }, { label: '运行模式', value: '除湿' }, { label: '新风机开关', value: '关闭' }, { label: '控制类型', value: '露点控制' }, { label: '露点设定', value: '16.0 °C' }, { label: '风速', value: '高' },
     ])
+    // 风速 0（低）也列出来，不当成不变
+    expect(describeQuery(q({ windSpeed: 0 }))).toEqual([{ label: '风速', value: '低' }])
+    expect(describeQuery(q({ windSpeed: 2 }))).toEqual([{ label: '风速', value: '自动' }])
     expect(describeQuery(q({ controlType: 0, humiditySet: 45 }))).toEqual([{ label: '控制类型', value: '湿度控制' }, { label: '湿度设定', value: '45 %RH' }])
     expect(describeQuery(q({ freshDehumidifierSwitch: 1 }))).toEqual([{ label: '新风机开关', value: '开启' }])
     expect(describeQuery(q({ systemMode: 8 }))).toEqual([{ label: '运行模式', value: '制热除湿' }])
     expect(describeQuery(q({ systemMode: 11 }))).toEqual([{ label: '运行模式', value: '加湿' }])
   })
   it('changedFields / isUnchanged203 认新字段：0（关新风机、湿度控制）算改动', () => {
-    expect(UNIFIED_FIELDS).toHaveLength(8)
+    expect(UNIFIED_FIELDS).toHaveLength(9)
+    expect(UNIFIED_FIELDS).toContain('windSpeed')
+    expect(changedFields(q({ windSpeed: 0 }))).toEqual(['windSpeed'])
     expect(changedFields(q({ freshDehumidifierSwitch: 0 }))).toEqual(['freshDehumidifierSwitch'])
     expect(changedFields(q({ controlType: 0 }))).toEqual(['controlType'])
     expect(changedFields(q({ systemSwitch: 1, controlType: 1, dewPoint: 15 }))).toEqual(['systemSwitch', 'controlType', 'dewPoint'])
     expect(changedFields(q({ controlType: 0, humiditySet: 40 }))).toEqual(['controlType', 'humiditySet'])
-    for (const k of ['freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const) {
+    for (const k of ['freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet', 'windSpeed'] as const) {
       expect(isUnchanged203(k, 0), k).toBe(false)
       expect(isUnchanged203(k, -1), k).toBe(true)
     }
     expect(changedFields(q({}))).toEqual([])
+  })
+  it('air：风速只认 0 / 1 / 2（BAD_WIND_SPEED）', () => {
+    for (const w of [0, 1, 2]) expect(errs({ windSpeed: w }, AIR), String(w)).toEqual([])
+    for (const w of [3, -1, 0.5, NaN, '1', null]) {
+      expect(validateUnified({ windSpeed: w as never }, AIR), String(w)).toMatchObject({ ok: false, errors: [TEXT.badWindSpeed], issues: [{ code: 'BAD_WIND_SPEED' }] })
+    }
+  })
+  // 12/14 需求：控制类型跟着运行模式。除湿两种都行；供热、加湿只有湿度控制；通风不能选；模式不变不限制
+  it.each([
+    ['除湿', 5, [1, 0], []],
+    ['供热', 9, [0], [1]],
+    ['加湿', 11, [0], [1]],
+    ['通风', 4, [], [1, 0]],
+    ['不变', 0, [1, 0], []],
+  ] as const)('air：运行模式%s（%s）下控制类型 %j 能发，%j 被拒（CONTROL_TYPE_NOT_FOR_MODE）', (label, mode, ok, bad) => {
+    for (const c of ok) expect(validateUnified({ systemMode: mode, controlType: c }, AIR), String(c)).toEqual({ ok: true, query: q({ systemMode: mode, controlType: c }) })
+    for (const c of bad) {
+      expect(validateUnified({ systemMode: mode, controlType: c }, AIR), String(c)).toMatchObject({ ok: false, errors: [TEXT.controlTypeNotForMode(label)], issues: [{ code: 'CONTROL_TYPE_NOT_FOR_MODE' }] })
+    }
+  })
+  it('air：带露点 / 湿度时同样按模式查控制类型（供热 + 露点控制 + 露点拒；供热 + 湿度控制 + 湿度能发）', () => {
+    expect(validateUnified({ systemMode: 9, controlType: 1, dewPoint: 15 }, AIR)).toMatchObject({ ok: false, issues: [{ code: 'CONTROL_TYPE_NOT_FOR_MODE' }] })
+    expect(validateUnified({ systemMode: 4, controlType: 0, humiditySet: 50 }, AIR)).toMatchObject({ ok: false, issues: [{ code: 'CONTROL_TYPE_NOT_FOR_MODE' }] })
+    expect(validateUnified({ systemMode: 9, controlType: 0, humiditySet: 50 }, AIR)).toEqual({ ok: true, query: q({ systemMode: 9, controlType: 0, humiditySet: 50 }) })
+    // 通风只是不能选控制类型，其他新风项照常
+    expect(validateUnified({ systemMode: 4, freshSwitch: 1, windSpeed: 1 }, AIR)).toEqual({ ok: true, query: q({ systemMode: 4, freshDehumidifierSwitch: 1, windSpeed: 1 }) })
   })
   it('checkSetValue / clampSetValue', () => {
     expect([13, 15.5, 18].every((v) => checkSetValue(v, UNIFIED_DEW_RANGE))).toBe(true)
@@ -272,5 +306,32 @@ describe('checkUnifiedValues', () => {
     expect(checkUnifiedValues(q({ systemMode: 2 }), 'air')).toMatch(/运行模式 2/)
     expect(checkUnifiedValues(q({ systemMode: 5, freshDehumidifierSwitch: 1 }), 'air')).toBeNull()
     expect(checkUnifiedValues(q({ systemMode: 8, roomTemp: 24 }), 'nine')).toBeNull()
+    // 风速只属于 air 表单
+    for (const w of [0, 1, 2]) {
+      expect(checkUnifiedValues(q({ windSpeed: w }), 'air'), String(w)).toBeNull()
+      for (const f of ['general', 'nine'] as const) expect(checkUnifiedValues(q({ windSpeed: w }), f), `${f} ${w}`).toMatch(/风速/)
+    }
+  })
+  it('风速：-1 / 0 / 1 / 2 合规；3、0.5、-2、不是数字都拒', () => {
+    for (const w of [-1, 0, 1, 2]) expect(checkUnifiedValues(q({ windSpeed: w })), String(w)).toBeNull()
+    for (const w of [3, 0.5, -2, 1.5, 100]) expect(checkUnifiedValues(q({ windSpeed: w })), String(w)).toMatch(/风速取值无效/)
+    for (const w of [NaN, Infinity]) expect(checkUnifiedValues(q({ windSpeed: w })), String(w)).toMatch(/windSpeed 不是数字/)
+    // 风速算新风设置：和房间开关 / 温度不能在同一份指令里，模式只能是 air 的
+    expect(checkUnifiedValues(q({ windSpeed: 0, roomSwitch: 1 }))).toEqual(expect.any(String))
+    expect(checkUnifiedValues(q({ windSpeed: 1, systemMode: 2 }))).toEqual(expect.any(String))
+  })
+  it.each([
+    [5, [1, 0], []],
+    [9, [0], [1]],
+    [11, [0], [1]],
+    [4, [], [1, 0]],
+    [0, [1, 0], []],
+  ] as const)('运行模式 %s 和控制类型（12/14）：%j 合规，%j 拒（不知道应用类型、按 air 表单都一样）', (mode, ok, bad) => {
+    for (const form of [undefined, 'air'] as const) {
+      for (const c of ok) expect(checkUnifiedValues(q({ systemMode: mode, controlType: c }), form), `${form} ${c}`).toBeNull()
+      for (const c of bad) expect(checkUnifiedValues(q({ systemMode: mode, controlType: c }), form), `${form} ${c}`).toMatch(/下不能选控制类型/)
+    }
+    // 控制类型不变（-1）任何模式都行
+    expect(checkUnifiedValues(q({ systemMode: mode }), 'air')).toBeNull()
   })
 })

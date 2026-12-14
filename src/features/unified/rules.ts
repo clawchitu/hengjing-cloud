@@ -3,16 +3,18 @@
 //   general（1、8、其他、缺失）、nine（9）有房间开关和房间温度；air（12）没有，多了新风机开关、控制类型、露点、湿度。
 //   每套表单的运行模式不同（src/api/values.ts 的 UNIFIED_FORM_MODES）。不在这套表单里的设置、模式一律拒绝。
 // - 温度设定：缺失 app_code 时仍不可用（后端没答缺失怎么处理，保持现状）。
-// - 新风 4 项（只有 air）：设了露点，控制类型须是露点控制；设了湿度，控制类型须是湿度控制（后端 12/8：设了露点或湿度，控制类型必传）。
+// - 新风 5 项（只有 air）：设了露点，控制类型须是露点控制；设了湿度，控制类型须是湿度控制（后端 12/8：设了露点或湿度，控制类型必传）。
+//   控制类型按运行模式限制（12/14 需求）：除湿两种都行，供热、加湿只有湿度控制，通风不能选；模式不变不限制，页面提示只在除湿等模式下生效。
+//   风速（12/14 新增）：低 / 高 / 自动，同新风页运行设置。
 // - 项目离线不允许下发。
 // - 组装 203 Query 一律走 ctrl.ts 的 buildUnifiedCtrlSet()：不改的开关、温度填 -1；不改的运行模式填 0（枚举 OPERATION_MODE_NONE「不变」，
 //   11/25 真机确认）。运行模式 -1 不在枚举里（传 -1 后端报 unknown enum、504、没执行），传进来按无效拒绝。
 import { buildUnifiedCtrlSet, MODE_UNCHANGED, type WriteQuery } from '@/api/ctrl'
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '@/api/gen/ctrl200_pb.js'
-import { CONTROL_TYPE_DEW, CONTROL_TYPE_HUMIDITY, UNCHANGED, UNIFIED_DEW_RANGE, UNIFIED_FORM_MODES, UNIFIED_HUMIDITY_RANGE, checkUnifiedValues, type SetRange, type UnifiedForm } from '@/api/values'
+import { CONTROL_TYPE_DEW, CONTROL_TYPE_HUMIDITY, UNCHANGED, UNIFIED_DEW_RANGE, UNIFIED_FORM_MODES, UNIFIED_HUMIDITY_RANGE, WIND_SPEEDS, checkUnifiedValues, controlTypesForMode, type SetRange, type UnifiedForm } from '@/api/values'
 import { capabilitiesOf } from '@/data/org/capabilities'
 import {
-  DEFAULT_TEMP_RANGE, MODE_LABEL, SWITCH_OFF, SWITCH_ON, TEXT,
+  DEFAULT_TEMP_RANGE, MODE_LABEL, SWITCH_OFF, SWITCH_ON, TEXT, WIND_LABEL,
   type ControlTypeValue, type SwitchValue, type TempRange,
 } from './constants'
 
@@ -37,11 +39,13 @@ export interface UnifiedDraft {
   systemMode?: Mode
   roomSwitch?: SwitchValue
   roomTemp?: number
-  /** 以下 4 项只有独立空气系统（app_code 12）的表单有 */
+  /** 以下 5 项只有独立空气系统（app_code 12）的表单有 */
   freshSwitch?: SwitchValue
   controlType?: ControlTypeValue
   dewPoint?: number
   humiditySet?: number
+  /** 风速：0 低，1 高，2 自动（12/14 新增） */
+  windSpeed?: number
 }
 
 /** 一个项目用哪套表单 */
@@ -100,12 +104,13 @@ export function clampSetValue(v: number, r: SetRange): number {
 /** 校验问题的固定代码（日志只记代码，不记文案） */
 export type IssueCode =
   | 'NO_PROJECT' | 'OFFLINE' | 'BAD_SWITCH' | 'BAD_MODE' | 'TEMP_DISABLED' | 'TEMP_INVALID' | 'NO_CHANGES'
-  | 'MODE_NOT_FOR_APP' | 'ROOM_NOT_FOR_APP' | 'FRESH_NOT_FOR_APP' | 'BAD_CONTROL_TYPE' | 'DEW_INVALID' | 'HUMIDITY_INVALID' | 'CONTROL_TYPE_REQUIRED' | 'BAD_QUERY'
+  | 'MODE_NOT_FOR_APP' | 'ROOM_NOT_FOR_APP' | 'FRESH_NOT_FOR_APP' | 'BAD_CONTROL_TYPE' | 'DEW_INVALID' | 'HUMIDITY_INVALID' | 'CONTROL_TYPE_REQUIRED'
+  | 'CONTROL_TYPE_NOT_FOR_MODE' | 'BAD_WIND_SPEED' | 'BAD_QUERY'
 export interface Issue { code: IssueCode; message: string }
 
 export type Validation = { ok: true; query: WriteQuery<203> } | { ok: false; errors: string[]; issues: Issue[] }
 
-/** 下发前的完整校验，通过时给出组装好的 203 Query（不改的开关、温度、新风 4 项为 -1，运行模式为 0） */
+/** 下发前的完整校验，通过时给出组装好的 203 Query（不改的开关、温度、新风 5 项为 -1，运行模式为 0） */
 export function validateUnified(draft: UnifiedDraft, ctx: UnifiedContext | null | undefined): Validation {
   const issues: Issue[] = []
   const add = (code: IssueCode, message: string) => { issues.push({ code, message }) }
@@ -125,11 +130,17 @@ export function validateUnified(draft: UnifiedDraft, ctx: UnifiedContext | null 
   }
   // 这套表单里没有的设置项：给了就拒绝（不悄悄丢掉）
   if (air && (d.roomSwitch !== undefined || d.roomTemp !== undefined)) add('ROOM_NOT_FOR_APP', TEXT.roomNotForApp)
-  const freshGiven = d.freshSwitch !== undefined || d.controlType !== undefined || d.dewPoint !== undefined || d.humiditySet !== undefined
+  const freshGiven = d.freshSwitch !== undefined || d.controlType !== undefined || d.dewPoint !== undefined || d.humiditySet !== undefined || d.windSpeed !== undefined
   if (!air && freshGiven) add('FRESH_NOT_FOR_APP', TEXT.freshNotForApp)
   if (air) {
     if (d.freshSwitch !== undefined && !isSwitch(d.freshSwitch)) add('BAD_SWITCH', TEXT.badSwitch(TEXT.freshSwitch))
     if (d.controlType !== undefined && d.controlType !== CONTROL_TYPE_DEW && d.controlType !== CONTROL_TYPE_HUMIDITY) add('BAD_CONTROL_TYPE', TEXT.badControlType)
+    else if (d.controlType !== undefined && d.systemMode !== undefined) {
+      // 12/14 需求：供热、加湿只能湿度控制，通风不能选控制类型（模式不变不限制，页面另给提示）
+      const allowed = controlTypesForMode(d.systemMode)
+      if (allowed && !allowed.includes(d.controlType)) add('CONTROL_TYPE_NOT_FOR_MODE', TEXT.controlTypeNotForMode(MODE_LABEL[d.systemMode] ?? String(d.systemMode)))
+    }
+    if (d.windSpeed !== undefined && !WIND_SPEEDS.includes(d.windSpeed)) add('BAD_WIND_SPEED', TEXT.badWindSpeed)
     if (d.dewPoint !== undefined) {
       if (!checkSetValue(d.dewPoint, UNIFIED_DEW_RANGE)) add('DEW_INVALID', TEXT.dewRange(UNIFIED_DEW_RANGE))
       if (d.controlType !== CONTROL_TYPE_DEW) add('CONTROL_TYPE_REQUIRED', TEXT.dewNeedsControl)
@@ -161,6 +172,7 @@ export function validateUnified(draft: UnifiedDraft, ctx: UnifiedContext | null 
     controlType: d.controlType,
     dewPoint: d.dewPoint,
     humiditySet: d.humiditySet,
+    windSpeed: d.windSpeed,
   })
   if (!changedFields(query).length) add('NO_CHANGES', TEXT.noChanges)
   // 和写入口同一份取值规则再对一遍（上面逐项查过，这里不该再出问题；出了就是两处口径不一致，不发）
@@ -182,12 +194,13 @@ export function describeQuery(q: WriteQuery<203>): Array<{ label: string; value:
   if (q.controlType !== UNCHANGED) out.push({ label: TEXT.controlType, value: q.controlType === CONTROL_TYPE_DEW ? TEXT.controlDew : TEXT.controlHumidity })
   if (q.dewPoint !== UNCHANGED) out.push({ label: TEXT.dewPoint, value: `${q.dewPoint.toFixed(1)}${TEXT.dewUnit}` })
   if (q.humiditySet !== UNCHANGED) out.push({ label: TEXT.humiditySet, value: `${q.humiditySet}${TEXT.humidityUnit}` })
+  if (q.windSpeed !== UNCHANGED) out.push({ label: TEXT.windSpeed, value: WIND_LABEL[q.windSpeed] ?? String(q.windSpeed) })
   return out
 }
 
 /** 203 / 批量下发里页面会改的字段（日志、改动判定用） */
-export type UnifiedField = 'systemSwitch' | 'systemMode' | 'roomSwitch' | 'roomTemp' | 'freshDehumidifierSwitch' | 'controlType' | 'dewPoint' | 'humiditySet'
-export const UNIFIED_FIELDS: readonly UnifiedField[] = ['systemSwitch', 'systemMode', 'roomSwitch', 'roomTemp', 'freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet']
+export type UnifiedField = 'systemSwitch' | 'systemMode' | 'roomSwitch' | 'roomTemp' | 'freshDehumidifierSwitch' | 'controlType' | 'dewPoint' | 'humiditySet' | 'windSpeed'
+export const UNIFIED_FIELDS: readonly UnifiedField[] = ['systemSwitch', 'systemMode', 'roomSwitch', 'roomTemp', 'freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet', 'windSpeed']
 
 /** 203 某个字段是不是「不变」：运行模式是枚举，不变是 0（MODE_UNCHANGED）；开关、温度不变是 -1 */
 export const isUnchanged203 = (k: UnifiedField, v: number): boolean => v === (k === 'systemMode' ? MODE_UNCHANGED : UNCHANGED)
