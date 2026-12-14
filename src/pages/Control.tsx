@@ -5,7 +5,8 @@
 // 表单按 app_code 分三套（12/8 需求，docs/plan-v2.md 4.1；口径在 capabilities.ts 的 unifiedForm）：
 // - general（1、8、其他、缺失）：系统开关、运行模式（夏季、冬季、除湿、通风、制热除湿、自动）、房间开关、房间温度；
 // - nine（9）：同上，运行模式只有夏季、冬季、制热除湿、自动；
-// - air（12）：系统开关、运行模式（除湿、供热、加湿、通风）、新风机开关、控制类型、露点或湿度；没有房间开关和房间温度。
+// - air（12）：系统开关、运行模式（除湿、供热、加湿、通风）、新风机开关、控制类型、露点或湿度、风速；没有房间开关和房间温度。
+//   控制类型跟着运行模式（12/14 需求）：除湿两种都能选，供热、加湿只能湿度控制，通风不能选；模式「不变」都能选，但提示只在哪些模式下生效。
 // 用哪套看已选项目（没选时看组内项目）；已选项目不是同一套就不让下发。换了表单：不在新表单里的模式回到「不变」，不在表单里的设置清空。
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { faMagnifyingGlass, faCircleInfo, faLayerGroup, faChevronDown, faChevronUp, faPowerOff, faWandMagicSparkles, faSnowflake, faSun, faDropletSlash, faWind, faRobot, faMinus, faDoorOpen, faTemperatureHalf, faPaperPlane, faTriangleExclamation, faSpinner, faTemperatureArrowUp, faFire, faDroplet, faFan, faSliders } from '@fortawesome/free-solid-svg-icons'
@@ -29,7 +30,7 @@ import { isMockMode } from '../api/config'
 import { getCurrentUserId } from '../api/auth'
 import { ApiError } from '../api/errors'
 import { MODE_UNCHANGED } from '../api/ctrl'
-import { CONTROL_TYPE_DEW, CONTROL_TYPE_HUMIDITY, UNIFIED_DEW_RANGE, UNIFIED_FORM_MODES, UNIFIED_HUMIDITY_RANGE, type SetRange } from '../api/values'
+import { CONTROL_TYPE_DEW, CONTROL_TYPE_HUMIDITY, UNIFIED_DEW_RANGE, UNIFIED_FORM_MODES, UNIFIED_HUMIDITY_RANGE, controlTypesForMode, type SetRange } from '../api/values'
 import { WRITE_RECHECK_TEXT } from '../api/http'
 import { jwtSub, readTokens } from '../api/tokens'
 import { UnifiedCtrlSetQuery_OperatingMode as Mode } from '../api/gen/ctrl200_pb.js'
@@ -38,7 +39,7 @@ import { lockOf, lockVersion, subscribe as subscribeLock } from '../api/writeLoc
 import { seqNames } from '@/lib/seqNames'
 import { RANGE_HINT } from '../data/constants'
 import {
-  clampSetValue, clampTemp, fetchLatestBatch, formOf, LOCK_BUSY_TEXT, otherAccountText, RECORD_EVERY_MS, lockTargetOf, modeOptionsOf, resolveTempRange, RESULT_LABEL, resultLabel, TEXT, tempAvailability, unifiedAppCode, useUnifiedBatch,
+  clampSetValue, clampTemp, fetchLatestBatch, formOf, WIND_LABEL, LOCK_BUSY_TEXT, otherAccountText, RECORD_EVERY_MS, lockTargetOf, modeOptionsOf, resolveTempRange, RESULT_LABEL, resultLabel, TEXT, tempAvailability, unifiedAppCode, useUnifiedBatch,
   type RecordResult, type RecordRow, type UnifiedDraft,
 } from '../features/unified'
 
@@ -46,6 +47,9 @@ type Tri = '开启' | '关闭' | '不变'
 type RoomTri = '全部开启' | '全部关闭' | '不变'
 /** 控制类型：露点控制、湿度控制、不变 */
 type Ctl = 'dew' | 'humidity' | 'none'
+/** 风速：0 低，1 高，2 自动；none 不变 */
+type Wind = 0 | 1 | 2 | 'none'
+const CTL_VALUE = { dew: CONTROL_TYPE_DEW, humidity: CONTROL_TYPE_HUMIDITY } as const
 
 const MODE_ICON: Partial<Record<Mode, [IconDefinition, string]>> = {
   [Mode.OPERATION_MODE_SUMMER]: [faSnowflake, '#0891b2'],
@@ -127,6 +131,7 @@ export default function Control() {
   const [keepDew, setKeepDew] = useState(true)
   const [hum, setHum] = useState(50)
   const [keepHum, setKeepHum] = useState(true)
+  const [wind, setWind] = useState<Wind>('none')
   const operator = recordOperator(mock, user.username)
   /**
    * 本页面这次下发是哪个账号发的：换了账号就不显示它（控制器里留着的是上一个账号的批次）
@@ -198,8 +203,23 @@ export default function Control() {
     setFormWas(form)
     if (mode !== MODE_UNCHANGED && !UNIFIED_FORM_MODES[form].includes(mode)) setMode(MODE_UNCHANGED)
     if (air) { setRoomSw('不变'); setKeep(true) }
-    else { setFresh('不变'); setCtl('none'); setKeepDew(true); setKeepHum(true) }
+    else { setFresh('不变'); setCtl('none'); setKeepDew(true); setKeepHum(true); setWind('none') }
   }
+  // 这个运行模式下能选的控制类型（null = 不限制：模式不变，或不是 air 表单）
+  const ctlAllowed = air ? controlTypesForMode(mode) : null
+  const ctlOk = (c: Ctl) => c === 'none' || !ctlAllowed || ctlAllowed.includes(CTL_VALUE[c])
+  /** 换运行模式：已选的控制类型在新模式下不能选，就回到「不变」（露点、湿度也随之不下发） */
+  const pickMode = (m: Mode) => {
+    setMode(m)
+    const allowed = air ? controlTypesForMode(m) : null
+    if (ctl !== 'none' && allowed && !allowed.includes(CTL_VALUE[ctl])) setCtl('none')
+  }
+  // 控制类型和运行模式的提示：模式不变时说明这个控制类型只在哪些模式下生效；通风不能选、供热 / 加湿只有湿度控制时说明为什么置灰
+  const ctlModeNote = !air ? null
+    : mode === MODE_UNCHANGED ? (ctl === 'dew' ? TEXT.controlTypeDewOnly : ctl === 'humidity' ? TEXT.controlTypeHumidityOnly : null)
+    : ctlAllowed && ctlAllowed.length === 0 ? TEXT.ventNoControlType
+    : ctlAllowed && !ctlAllowed.includes(CONTROL_TYPE_DEW) ? TEXT.humidityOnlyInMode(MODES.find((m) => m.value === mode)?.label ?? '')
+    : null
 
   // 温度设定（air 表单没有这一项）：app_code 缺失时不可用，其他都可用（capabilities.ts）。只看属于这套表单的项目
   const range = resolveTempRange(null)
@@ -225,6 +245,7 @@ export default function Control() {
       controlType: ctl === 'dew' ? CONTROL_TYPE_DEW : ctl === 'humidity' ? CONTROL_TYPE_HUMIDITY : undefined,
       dewPoint: dewOn ? dew : undefined,
       humiditySet: humOn ? hum : undefined,
+      windSpeed: wind === 'none' ? undefined : wind,
     } : {
       roomSwitch: roomSw === '全部开启' ? 1 : roomSw === '全部关闭' ? 0 : undefined,
       roomTemp: tempOff ? undefined : temp,
@@ -237,7 +258,7 @@ export default function Control() {
   const resetForm = () => {
     setPower('不变'); setMode(MODE_UNCHANGED)
     setRoomSw('不变'); setKeep(true); setTemp(26)
-    setFresh('不变'); setCtl('none'); setKeepDew(true); setDew(15); setKeepHum(true); setHum(50)
+    setFresh('不变'); setCtl('none'); setKeepDew(true); setDew(15); setKeepHum(true); setHum(50); setWind('none')
   }
 
   const send = async () => {
@@ -278,13 +299,13 @@ export default function Control() {
     toast(parts.length ? `${parts.join('，')}。未自动重试` : '已下发，执行记录见下方', parts.length > 0)
   }
 
-  const opt = <T,>(cur: T, v: T, set: (v: T) => void, label: ReactNode, key: string) =>
-    <button key={key} type="button" className={'opt-btn' + (cur === v ? ' on' : '')} aria-pressed={cur === v} disabled={busy} onClick={() => set(v)}>{label}</button>
+  const opt = <T,>(cur: T, v: T, set: (v: T) => void, label: ReactNode, key: string, off = false) =>
+    <button key={key} type="button" className={'opt-btn' + (cur === v ? ' on' : '')} aria-pressed={cur === v} disabled={busy || off} onClick={() => set(v)}>{label}</button>
 
   return (
     <div className="page">
       <div className="page-head">
-        <div><h1>统一控制</h1><div className="sub">{air ? '对同一项目组内的多个项目批量设置开关、运行模式、新风机开关及露点、湿度' : '对同一项目组内的多个项目批量设置开关、运行模式、房间开关及温度'}</div></div>
+        <div><h1>统一控制</h1><div className="sub">{air ? '对同一项目组内的多个项目批量设置开关、运行模式、新风机开关、露点、湿度及风速' : '对同一项目组内的多个项目批量设置开关、运行模式、房间开关及温度'}</div></div>
       </div>
       <div className="ctrl">
         <Card>
@@ -332,14 +353,15 @@ export default function Control() {
           <div className="modes" role="group" aria-label="运行模式" data-form={form} style={{ gridTemplateColumns: `repeat(${MODES.length}, 1fr)` }}>
             {MODES.map((m) => {
               const [ic, c] = MODE_ICON[m.value] ?? [faMinus, '#94a3b8']
-              return <button key={m.value} type="button" className={'mode' + (mode === m.value ? ' on' : '')} aria-pressed={mode === m.value} disabled={busy} onClick={() => setMode(m.value)}><Icon icon={ic} style={{ color: c }} />{m.label}</button>
+              return <button key={m.value} type="button" className={'mode' + (mode === m.value ? ' on' : '')} aria-pressed={mode === m.value} disabled={busy} onClick={() => pickMode(m.value)}><Icon icon={ic} style={{ color: c }} />{m.label}</button>
             })}
           </div>
           {air ? <>
             <div className="sec-h"><span><Icon icon={faFan} className="muted" />{TEXT.freshSwitch}</span></div>
             <div className="opt3" role="group" aria-label={TEXT.freshSwitch}>{(['开启', '关闭', '不变'] as const).map((x) => opt(fresh, x, setFresh, x, x))}</div>
             <div className="sec-h"><span><Icon icon={faSliders} className="muted" />{TEXT.controlType}</span></div>
-            <div className="opt3" role="group" aria-label={TEXT.controlType}>{([['dew', TEXT.controlDew], ['humidity', TEXT.controlHumidity], ['none', TEXT.unchanged]] as const).map(([v, l]) => opt(ctl, v, setCtl, l, v))}</div>
+            <div className="opt3 ctl-type" role="group" aria-label={TEXT.controlType}>{([['dew', TEXT.controlDew], ['humidity', TEXT.controlHumidity], ['none', TEXT.unchanged]] as const).map(([v, l]) => opt(ctl, v, setCtl, l, v, !ctlOk(v)))}</div>
+            {ctlModeNote && <div className="cap-note" role="note" data-testid="control-type-mode-note"><Icon icon={faCircleInfo} />{ctlModeNote}</div>}
             {ctl === 'dew' && <>
               <div className="sec-h">
                 <span><Icon icon={faDroplet} className="muted" />{TEXT.dewPoint}</span>
@@ -355,6 +377,8 @@ export default function Control() {
               <SetBox label={TEXT.humiditySet} value={hum} range={UNIFIED_HUMIDITY_RANGE} unit="%RH" digits={0} disabled={keepHum || busy} onChange={setHum} />
             </>}
             <div className="cap-note" role="note" data-testid="control-type-note"><Icon icon={faCircleInfo} />{ctl === 'none' ? TEXT.controlTypeNone : ctl === 'dew' ? TEXT.controlTypeDew : TEXT.controlTypeHumidity}</div>
+            <div className="sec-h"><span><Icon icon={faFan} className="muted" />{TEXT.windSpeed}</span></div>
+            <div className="opt4" role="group" aria-label={TEXT.windSpeed}>{([0, 1, 2, 'none'] as const).map((v) => opt(wind, v, setWind, v === 'none' ? TEXT.unchanged : WIND_LABEL[v], String(v)))}</div>
           </> : <>
           <div className="sec-h"><span><Icon icon={faDoorOpen} className="muted" />房间开关</span></div>
           <div className="opt3" role="group" aria-label="房间开关">{(['全部开启', '全部关闭', '不变'] as const).map((x) => opt(roomSw, x, setRoomSw, x, x))}</div>
@@ -392,6 +416,7 @@ export default function Control() {
             <div className="pv-row"><span>{TEXT.controlType}</span><b className={ctl === 'none' ? 'w' : ''}>{ctlLabel}</b></div>
             {ctl === 'dew' && <div className="pv-row"><span>{TEXT.dewPoint}</span><b className={'num ' + (dewOn ? '' : 'w')}>{dewOn ? dew.toFixed(1) + '°C' : '不变'}</b></div>}
             {ctl === 'humidity' && <div className="pv-row"><span>{TEXT.humiditySet}</span><b className={'num ' + (humOn ? '' : 'w')}>{humOn ? hum + '%RH' : '不变'}</b></div>}
+            <div className="pv-row"><span>{TEXT.windSpeed}</span><b className={wind === 'none' ? 'w' : ''}>{wind === 'none' ? TEXT.unchanged : WIND_LABEL[wind]}</b></div>
           </> : <>
             <div className="pv-row"><span>房间开关</span><b className={roomSw === '不变' ? 'w' : ''}>{roomSw}</b></div>
             <div className="pv-row"><span>温度设定</span><b className={'num ' + (tempOff ? 'w' : '')}>{tempOff ? '不变' : temp.toFixed(1) + '°C'}</b></div>

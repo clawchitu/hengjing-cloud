@@ -399,6 +399,13 @@ export declare type UnifiedCtrlSetQuery = Message<"ctrlcb.v1.UnifiedCtrlSetQuery
    * @generated from field: float humidity_set = 8;
    */
   humiditySet: number;
+
+  /**
+   * 设定风速 - 0: 低, 1: 高, 2: 自动
+   *
+   * @generated from field: int32 wind_speed = 9;
+   */
+  windSpeed: number;
 };
 
 /**

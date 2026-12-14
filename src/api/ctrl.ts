@@ -91,13 +91,13 @@ function toPlain(v: unknown): unknown {
  * proto3 里值为默认值 0 的标量线上省略：206 只有 switch 一个字段，关 = 0 编码后是空串，后端回「body不能为空」，
  * 指令根本没发出去（实测记录-1125-下发 第十节 A5）。显式写出 tag + 0（0x08 0x00，base64 "CAA="）是 protobuf 合法的编码，
  * 解码端照常读成 0。
- * 203 / 批量统一控制的新风机开关（#5）、控制类型（#6）也登记：0 是真实指令（关新风机、湿度控制），漏带的字段解出来同样是 0，
+ * 203 / 批量统一控制的新风机开关（#5）、控制类型（#6）、风速（#9）也登记：0 是真实指令（关新风机、湿度控制、低风速），漏带的字段解出来同样是 0，
  * 只看解码后的值分不出来。显式写出之后，发送边界（guard.ts）按字节查这两个字段在不在，漏带的一律不发。
  * 其他消息的编码不变（201/204 的 -1、0 语义见下面写消息一节）。
  */
 export const EXPLICIT_ZERO_FIELDS: Readonly<Record<string, readonly number[]>> = Object.freeze({
   [pb.ProjectRoomSwitchSetQuerySchema.typeName]: Object.freeze([1]),
-  [pb.UnifiedCtrlSetQuerySchema.typeName]: Object.freeze([5, 6]),
+  [pb.UnifiedCtrlSetQuerySchema.typeName]: Object.freeze([5, 6, 9]),
 })
 
 /** 白名单里的字段值为 0 时，在 proto3 编码后追加 tag + varint 0（字段顺序不影响解码） */
@@ -295,7 +295,7 @@ export function buildRoomTemperatureSet(equipmentId: number, changes: Changes<20
 
 /**
  * 203 统一控制：没改的开关、温度为 -1，没改的运行模式为 0（OPERATION_MODE_NONE，见 MODE_UNCHANGED）。
- * 新风的 4 个字段（#5–#8，独立空气系统 app_code 12 的表单才有）没改的同样是底板的 -1。取值规则见 values.ts 的 checkUnifiedValues：
+ * 新风的 5 个字段（#5–#9，独立空气系统 app_code 12 的表单才有）没改的同样是底板的 -1。取值规则见 values.ts 的 checkUnifiedValues：
  * 批量下发在 sendUnifiedCtrls 里按目标项目的应用类型查一次，发送边界（guard.ts）从项目对象上读应用类型再查一次
  */
 export function buildUnifiedCtrlSet(changes: Changes<203, never> = {}): WriteQuery<203> {

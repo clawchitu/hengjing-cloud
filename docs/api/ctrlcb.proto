@@ -1888,6 +1888,7 @@ message UnifiedCtrlSetQuery {
   int32         control_type              = 6; // 当前控制类型 - 1: 露点控制, 0: 湿度控制，-1: 露点与湿度均不可控
   float         dew_point                 = 7; // 露点 - 值为 [-1] 时，前端显示为 [--]
   float         humidity_set              = 8; // 设定湿度 - 值为 [-1] 时，前端显示为 [--]
+  int32         wind_speed                = 9; // 设定风速 - 0: 低, 1: 高, 2: 自动
 }
 message UnifiedCtrlSetReply {
   bool   success = 1;
