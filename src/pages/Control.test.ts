@@ -555,6 +555,11 @@ describe('三套表单', () => {
     expect(inGroupBtn('控制类型', '不变').getAttribute('aria-pressed')).toBe('true')
     expect(screen.queryByRole('slider', { name: '露点设定' })).toBeNull()
     expect(pvRows()).toEqual(['系统开关不变', '运行模式供热', '新风机开关不变', '控制类型不变', '风速不变', '执行方式立即执行'])
+    // 换回除湿再选露点控制：露点回到「保持不变」，不会带出刚才调过的 15.5
+    await click(inGroupBtn('运行模式', '除湿'))
+    await click(inGroupBtn('控制类型', '露点控制'))
+    expect(pvRows()).toContain('露点设定不变')
+    await click(inGroupBtn('运行模式', '供热'))
     const text = await confirmSend(be)
     expect(text).not.toMatch(/露点|控制类型/)
     expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 9, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH })

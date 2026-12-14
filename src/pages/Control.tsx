@@ -212,7 +212,8 @@ export default function Control() {
   const pickMode = (m: Mode) => {
     setMode(m)
     const allowed = air ? controlTypesForMode(m) : null
-    if (ctl !== 'none' && allowed && !allowed.includes(CTL_VALUE[ctl])) setCtl('none')
+    // 和换表单一样：露点 / 湿度也回到「保持不变」，以后再选控制类型不会带出上次调过、已经要下发的值
+    if (ctl !== 'none' && allowed && !allowed.includes(CTL_VALUE[ctl])) { setCtl('none'); setKeepDew(true); setKeepHum(true) }
   }
   // 控制类型和运行模式的提示：模式不变时说明这个控制类型只在哪些模式下生效；通风不能选、供热 / 加湿只有湿度控制时说明为什么置灰
   const ctlModeNote = !air ? null
