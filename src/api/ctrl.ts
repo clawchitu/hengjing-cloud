@@ -92,7 +92,7 @@ function toPlain(v: unknown): unknown {
  * 指令根本没发出去（实测记录-1125-下发 第十节 A5）。显式写出 tag + 0（0x08 0x00，base64 "CAA="）是 protobuf 合法的编码，
  * 解码端照常读成 0。
  * 203 / 批量统一控制的新风机开关（#5）、控制类型（#6）、风速（#9）也登记：0 是真实指令（关新风机、湿度控制、低风速），漏带的字段解出来同样是 0，
- * 只看解码后的值分不出来。显式写出之后，发送边界（guard.ts）按字节查这两个字段在不在，漏带的一律不发。
+ * 只看解码后的值分不出来。显式写出之后，发送边界（guard.ts）按字节查这几个字段在不在，漏带的一律不发。
  * 其他消息的编码不变（201/204 的 -1、0 语义见下面写消息一节）。
  */
 export const EXPLICIT_ZERO_FIELDS: Readonly<Record<string, readonly number[]>> = Object.freeze({

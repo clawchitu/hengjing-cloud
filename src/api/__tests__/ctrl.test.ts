@@ -18,8 +18,8 @@ const P2 = { id: '66d0aa11bb22cc33dd44ee55', code: '260911001' }
 
 const b64 = (bytes: Uint8Array) => base64Encode(bytes)
 /** 模拟后端：每 76 个字符换行 */
-/** 203 最小的合法 body：room_switch = 1 加新风 #5–#8 的 -1 */
-const BODY_203 = 'GAEo////////////ATD///////////8BPQAAgL9FAACAvw=='
+/** 203 最小的合法 body：room_switch = 1 加新风 #5–#9 的 -1 */
+const BODY_203 = 'GAEo////////////ATD///////////8BPQAAgL9FAACAv0j///////////8B'
 const wrap76 = (s: string) => s.replace(/(.{76})/g, '$1\n')
 const fieldNumbers = (bytes: Uint8Array) => {
   const r = new BinaryReader(bytes); const out: number[] = []
@@ -507,8 +507,8 @@ describe('11/25 事故回归：203 运行模式不变传 0（枚举 NONE），-1
     const be = fakeBackend(ok(203))
     await writeCtrl(203, P1, buildUnifiedCtrlSet({ roomSwitch: 1 }))
     const body = (be.calls[0].body as { body: string }).body
-    // 08 <-1> 18 01 25 <-1.0f>：没有 #2，后端解出 system_mode = 0 = OPERATION_MODE_NONE（不变）；后面是新风 #5–#8 的 -1
-    expect(body).toBe('CP///////////wEYASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL8=')
+    // 08 <-1> 18 01 25 <-1.0f>：没有 #2，后端解出 system_mode = 0 = OPERATION_MODE_NONE（不变）；后面是新风 #5–#9 的 -1
+    expect(body).toBe('CP///////////wEYASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL9I////////////AQ==')
     expect(decodeReply(pb.UnifiedCtrlSetQuerySchema, body)).toEqual({ systemSwitch: -1, systemMode: 0, roomSwitch: 1, roomTemp: -1, ...KEEP_FRESH })
   })
 

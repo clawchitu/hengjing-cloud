@@ -12,5 +12,5 @@ export const flat200 = <T extends object>(room: T) => nest(room, ['setTemp', 'se
 /** 210：dewPoint、humiditySet（风速仍是数值） */
 export const flat210 = <T extends object>(reply: T) => nest(reply, ['dewPoint', 'humiditySet']) as Flat<T, 'dewPoint' | 'humiditySet'>
 
-/** 203 里不控制新风：#5–#8 都是 -1 */
-export const KEEP_FRESH = { freshDehumidifierSwitch: -1, controlType: -1, dewPoint: -1, humiditySet: -1 }
+/** 203 里不控制新风：#5–#9 都是 -1 */
+export const KEEP_FRESH = { freshDehumidifierSwitch: -1, controlType: -1, dewPoint: -1, humiditySet: -1, windSpeed: -1 }

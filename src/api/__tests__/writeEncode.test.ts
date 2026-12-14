@@ -107,9 +107,9 @@ describe('206 ProjectRoomSwitchSetQuery 线上字节', () => {
     expect(decodeReply(Q206, off)).toEqual({ switch: 0 })
     expect(decodeReply(Q206, on)).toEqual({ switch: 1 })
   })
-  it('显式写 0 的白名单：206 switch（#1）、203 的新风机开关和控制类型（#5、#6）；不是 build* 组装的 { switch: 0 } 仍按「不明确的 0」拒发', () => {
+  it('显式写 0 的白名单：206 switch（#1）、203 的新风机开关、控制类型和风速（#5、#6、#9）；不是 build* 组装的 { switch: 0 } 仍按「不明确的 0」拒发', () => {
     expect(Object.isFrozen(EXPLICIT_ZERO_FIELDS)).toBe(true)
-    expect(EXPLICIT_ZERO_FIELDS).toEqual({ [pb.ProjectRoomSwitchSetQuerySchema.typeName]: [1], [pb.UnifiedCtrlSetQuerySchema.typeName]: [5, 6] })
+    expect(EXPLICIT_ZERO_FIELDS).toEqual({ [pb.ProjectRoomSwitchSetQuerySchema.typeName]: [1], [pb.UnifiedCtrlSetQuerySchema.typeName]: [5, 6, 9] })
     expect(() => encodeWrite('ctrl-206', Q206, { switch: 0 })).toThrow(expect.objectContaining({ kind: 'write_blocked' }))
   })
   it('写消息编码为空一律拒发（旧的「206 关 = 空 body」路径不再存在）', () => {
@@ -123,6 +123,7 @@ describe('206 ProjectRoomSwitchSetQuery 线上字节', () => {
 describe('回归：201 / 203 / 204 的线上编码与修复前逐字节相同（显式写 0 只对 206 生效）', () => {
   // 期望值由修复前的 main（b6b2857）同样的组装 + encodeWrite 生成；203 只改温度 21.5 与实测记录第九节真机请求体一致。
   // 12/8 起 203 的每一条都在原字节后面多出 #5–#8（都是 -1）：28 <-1> 30 <-1> 3d <-1.0f> 45 <-1.0f>，前面的字节不变
+  // 12/14 起再多出风速 #9（-1）：48 <-1>（48 = 字段 9、varint），前面的字节不变
   const ENDS2 = ENDS.slice(0, 2)
   const cases: Array<[string, () => string, string]> = [
     ['201 nothing', () => encodeWrite('ctrl-201', Q201, buildRoomTemperatureSet(EQ)), 'CO659MEBFQAAgL8dAACAvyD///////////8BQP///////////wFI////////////AQ=='],
@@ -130,12 +131,12 @@ describe('回归：201 / 203 / 204 的线上编码与修复前逐字节相同（
     ['201 switch0', () => encodeWrite('ctrl-201', Q201, buildRoomTemperatureSet(EQ, { switch: 0 })), 'CO659MEBFQAAgL8dAACAvyD///////////8BQP///////////wE='],
     ['201 eco0', () => encodeWrite('ctrl-201', Q201, buildRoomTemperatureSet(EQ, { eco: 0 })), 'CO659MEBFQAAgL8dAACAvyD///////////8BSP///////////wE='],
     ['201 ends', () => encodeWrite('ctrl-201', Q201, buildRoomTemperatureSet(EQ, { temperature: 25, endModes: ENDS2 })), 'CO659MEBFQAAyEEdAACAvyD///////////8BQP///////////wFI////////////AVIOCgbpo47nm5gYASABKAFSDAoG5Zyw5Ya3EAMgAQ=='],
-    ['203 nothing', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet()), 'CP///////////wEY////////////ASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL8='],
-    ['203 roomSwitch1', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ roomSwitch: 1 })), 'CP///////////wEYASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL8='],
-    ['203 roomSwitch0', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ roomSwitch: 0 })), 'CP///////////wElAACAvyj///////////8BMP///////////wE9AACAv0UAAIC/'],
-    ['203 systemSwitch0', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ systemSwitch: 0 })), 'GP///////////wElAACAvyj///////////8BMP///////////wE9AACAv0UAAIC/'],
-    ['203 mode4', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ systemMode: 4 })), 'CP///////////wEQBBj///////////8BJQAAgL8o////////////ATD///////////8BPQAAgL9FAACAvw=='],
-    ['203 temp21.5', () => encodeWrite('unified-ctrls-send', Q203, buildUnifiedCtrlSet({ roomTemp: 21.5 })), 'CP///////////wEY////////////ASUAAKxBKP///////////wEw////////////AT0AAIC/RQAAgL8='],
+    ['203 nothing', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet()), 'CP///////////wEY////////////ASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL9I////////////AQ=='],
+    ['203 roomSwitch1', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ roomSwitch: 1 })), 'CP///////////wEYASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL9I////////////AQ=='],
+    ['203 roomSwitch0', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ roomSwitch: 0 })), 'CP///////////wElAACAvyj///////////8BMP///////////wE9AACAv0UAAIC/SP///////////wE='],
+    ['203 systemSwitch0', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ systemSwitch: 0 })), 'GP///////////wElAACAvyj///////////8BMP///////////wE9AACAv0UAAIC/SP///////////wE='],
+    ['203 mode4', () => encodeWrite('ctrl-203', Q203, buildUnifiedCtrlSet({ systemMode: 4 })), 'CP///////////wEQBBj///////////8BJQAAgL8o////////////ATD///////////8BPQAAgL9FAACAv0j///////////8B'],
+    ['203 temp21.5', () => encodeWrite('unified-ctrls-send', Q203, buildUnifiedCtrlSet({ roomTemp: 21.5 })), 'CP///////////wEY////////////ASUAAKxBKP///////////wEw////////////AT0AAIC/RQAAgL9I////////////AQ=='],
     ['204 nothing', () => encodeWrite('ctrl-204', Q204, buildRunningCtrlSet(1, '新风1')), 'CAESB+aWsOmjjjEY////////////ASUAAIC/LQAAgL8w////////////ATj///////////8B'],
     ['204 switch0', () => encodeWrite('ctrl-204', Q204, buildRunningCtrlSet(1, '新风1', { switch: 0 })), 'CAESB+aWsOmjjjEY////////////ASUAAIC/LQAAgL8w////////////AQ=='],
     ['204 ctype0', () => encodeWrite('ctrl-204', Q204, buildRunningCtrlSet(1, '新风1', { controlType: 0 })), 'CAESB+aWsOmjjjElAACAvy0AAIC/MP///////////wE4////////////AQ=='],
@@ -179,7 +180,7 @@ describe('页面层（S9 房间卡片）组装后的 201 线上字节', () => {
 })
 
 /** 203 的字段：system_mode 是枚举 OperatingMode，不变是 0（OPERATION_MODE_NONE，枚举里没有 -1）；其余数值字段不变是 -1 */
-const SCALARS_203 = ['systemSwitch', 'systemMode', 'roomSwitch', 'roomTemp', 'freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet'] as const
+const SCALARS_203 = ['systemSwitch', 'systemMode', 'roomSwitch', 'roomTemp', 'freshDehumidifierSwitch', 'controlType', 'dewPoint', 'humiditySet', 'windSpeed'] as const
 const UNCHANGED_203: Record<(typeof SCALARS_203)[number], number> = { systemSwitch: -1, systemMode: 0, roomSwitch: -1, roomTemp: -1, ...KEEP_FRESH }
 function expect203(m: Record<string, unknown>, target: Partial<Record<(typeof SCALARS_203)[number], number>>) {
   for (const k of SCALARS_203) expect(m[k], k).toBe(k in target ? target[k] : UNCHANGED_203[k])
@@ -200,13 +201,28 @@ describe('203 UnifiedCtrlSetQuery 线上字节：不改的运行模式为 0（�
 
   it('「全部开启」的实际 base64：system_mode = 0 不上线（#2 省略），后端解出 NONE；不再出现 #60 那条 10 字节的 -1', () => {
     const b64 = encodeMessage(Q203, buildUnifiedCtrlSet({ roomSwitch: 1 }))
-    // 08 <-1> 18 01 25 <-1.0f>：与 11/25 00:20 那条请求（后端 success）字节相同；后面是新风的 #5–#8，都是 -1
-    expect(b64).toBe('CP///////////wEYASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL8=')
+    // 08 <-1> 18 01 25 <-1.0f>：与 11/25 00:20 那条请求（后端 success）字节相同；后面是新风的 #5–#9，都是 -1
+    expect(b64).toBe('CP///////////wEYASUAAIC/KP///////////wEw////////////AT0AAIC/RQAAgL9I////////////AQ==')
     expect(onWire(Q203, buildUnifiedCtrlSet({ roomSwitch: 1 })).systemMode).toBe(0)
     expect(MODE_UNCHANGED).toBe(pb.UnifiedCtrlSetQuery_OperatingMode.OPERATION_MODE_NONE)
     expect(MODE_UNCHANGED).toBe(0)
     // #60 的写法（system_mode = -1，10 字节 varint）：后端报 unknown enum、网关 504。现在编码前就拒发
     expect(() => encodeWrite('ctrl-203', Q203, { ...buildUnifiedCtrlSet({ roomSwitch: 1 }), systemMode: -1 })).toThrow(expect.objectContaining({ kind: 'write_blocked' }))
+  })
+
+  it('风速（#9，12/14）：低 = 0 显式写成 48 00、解出 0；高 / 自动照常；不改是 -1', () => {
+    const low = encodeWrite('unified-ctrls-send', Q203, buildUnifiedCtrlSet({ windSpeed: 0 }))
+    const bytes = [...base64Decode(low)]
+    // 原来 #9 那 11 字节的 -1 不出现，末尾是显式写出的 tag + 0
+    expect(bytes.slice(-2)).toEqual([0x48, 0x00])
+    expect(bytes.filter((b) => b === 0x48)).toHaveLength(1)
+    expect203(onWire(Q203, buildUnifiedCtrlSet({ windSpeed: 0 })), { windSpeed: 0 })
+    expect(fromBinary(Q203, base64Decode(low)).windSpeed).toBe(0)
+    for (const w of [1, 2]) {
+      const b = [...base64Decode(encodeWrite('unified-ctrls-send', Q203, buildUnifiedCtrlSet({ windSpeed: w })))]
+      expect(b.slice(-2), String(w)).toEqual([0x48, w])
+    }
+    expect203(onWire(Q203, buildUnifiedCtrlSet({})), {})
   })
 
   it('11/25 15:35 真机试发的形状（system_mode = 0、其余 -1、只改温度）：编码通过，线上运行模式为 0', () => {

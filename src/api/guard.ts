@@ -187,7 +187,7 @@ export const WRITE_QUERY_SCHEMAS: Readonly<Record<WriteOp, DescMessage>> = Objec
 export const BODY_206 = Object.freeze({ off: 'CAA=', on: 'CAE=' } as const)
 
 /**
- * 203 / 批量统一控制里新风的 5 个字段（#5–#8 12/8 新增，风速 #9 12/14 新增）。不控制必须显式传 -1：省略等于 0，而 0 是真实指令（关新风机、湿度控制）。
+ * 203 / 批量统一控制里新风的 5 个字段（#5–#8 12/8 新增，风速 #9 12/14 新增）。不控制必须显式传 -1：省略等于 0，而 0 是真实指令（关新风机、湿度控制、低风速）。
  * - 单项目 203（ctrl-203）：没有任何界面用它改这 5 项，发送边界只认 -1，漏带（解出 0）和其他值一律拒发。
  * - 批量统一控制（unified-ctrls-send）：只有目标项目全是独立空气系统（app_code 12）时可以改这 5 项，其他应用类型（和没给应用类型的）
  *   同样只认 -1。应用类型从传给 requestWrite 的项目对象上读（unifiedFormOfTargets）。放开的那一种再按 values.ts 的 checkUnifiedValues
