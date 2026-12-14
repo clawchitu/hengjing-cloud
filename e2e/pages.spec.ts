@@ -24,6 +24,19 @@ test('logs', async ({ page, login }) => {
   await shot(page, 'dealer-logs-last-page')
 })
 
+// 集成项目的项目列表：「滤网到期」筛选（12/14 需求；演示数据里 GRP-SH-001 的 B栋 寿命 0%）
+test('groups 滤网到期', async ({ page, login }) => {
+  await login('dealer')
+  await page.goto('/groups')
+  await page.clock.runFor(500)
+  await page.getByRole('combobox', { name: '滤网' }).click()
+  await page.getByRole('option', { name: '滤网到期' }).click()
+  await page.clock.runFor(500)
+  await expect(page.getByRole('cell', { name: '朝阳壹号院 B栋' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: '朝阳壹号院 A栋' })).toHaveCount(0)
+  await shot(page, 'dealer-groups-filter-expired')
+})
+
 // 修改密码页和顶栏用户菜单（H2）
 test('password', async ({ page, login }) => {
   await login('dealer')

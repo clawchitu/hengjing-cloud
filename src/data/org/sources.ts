@@ -15,7 +15,8 @@ export interface OrgContext {
   dealerAccount: boolean
 }
 
-export interface ProjectFilter { onlyOnline?: boolean }
+/** filterExpired：只要滤网到期的项目（后端按 special_fields filterot 筛，12/14 需求） */
+export interface ProjectFilter { onlyOnline?: boolean; filterExpired?: boolean }
 
 export interface OrgSource {
   /** 经销商选择器的列表（只给平台账号用） */
@@ -91,7 +92,9 @@ export const mockOrg = {
   },
   projects: (ctx: OrgContext, filter: ProjectFilter = {}): Project[] => {
     const all = mockView(ctx.user).projects
-    return filter.onlyOnline ? all.filter((p) => p.online) : all
+    // 不筛时返回同一个数组（同一用户取到同一批对象）。演示数据：滤网到期 = 寿命 ≤ 0（同项目列表标红的口径）
+    if (!filter.onlyOnline && !filter.filterExpired) return all
+    return all.filter((p) => (!filter.onlyOnline || p.online) && (!filter.filterExpired || (typeof p.filterLife === 'number' && p.filterLife <= 0)))
   },
   /** 演示数据的集成项目没有 app_id，类型名称直接写在 Group.type 里 */
   apps: (): Record<string, string> => ({}),
@@ -117,7 +120,7 @@ export const realSource: OrgSource = {
   projects: async (_ctx, filter, signal) => {
     // 区划名称表与项目列表并行加载；名称表加载失败不影响列表，区域列退回显示原码
     const [entities, names] = await Promise.all([
-      getCtrlProjects({ onlyOnline: filter.onlyOnline }, { signal }),
+      getCtrlProjects({ onlyOnline: filter.onlyOnline, filterExpired: filter.filterExpired }, { signal }),
       loadRegionNames().catch((): RegionNames | null => null),
     ])
     return entities.map((e) => toProject(e, names))
