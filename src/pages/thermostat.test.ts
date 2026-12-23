@@ -269,8 +269,8 @@ describe('读取（ctrl 200）', () => {
     expect(be.callsTo('/ctrl/room-temperature-data-get').length).toBeGreaterThan(0)
   })
 
-  it('app_code 4 等其他类型照常显示温控面板、读 ctrl 200（只有 12 无面板，负责人 11/26 08:47）', async () => {
-    const be = backend()
+  it.each(['4', '6'])('app_code %s 等其他类型照常显示温控面板、读 ctrl 200（只有 12 无面板，负责人 11/26 08:47）', async (app_code) => {
+    const be = backend({ '/ctrl/projects': () => json({ project_entities: [P1, P2, P12, P8, { ...P4, app_code }, POFF] }) })
     await open(P4)
     await screen.findByText('客厅', { selector: '.room-name' })
     expect(screen.queryByText('该项目无房间温控面板')).toBeNull()

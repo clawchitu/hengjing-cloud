@@ -173,7 +173,7 @@
 | 登录状态异常 | 令牌解析不出账号：不下发，「登录状态异常，请重新登录后下发」 | 现场 |
 | 没有要下发的设置 | 全部是「不变」：「没有要下发的设置」 | 现场 |
 | 登录账号变了 | 确认到发送之间换了账号：「登录账号已变化，未下发」 | 内部 |
-| 项目不在下发名单里 | 测试环境只有两个测试项目可下发；一批里有一个不在名单里，写防护整批拦下：「未下发：项目不在下发名单内：编号」 | 内部 |
+| 项目不在下发名单里 | 名单由 config.js 的 `writeProjectCodes` 定，不写就只有两个测试项目可下发；测试环境写 `'*'` 时不限项目，不会出现这条。一批里有一个不在名单里，写防护整批拦下：「未下发：项目不在下发名单内：编号」 | 内部 |
 
 **【内部】**
 - 表单口径只在一处：`src/data/org/capabilities.ts` 的 `unifiedForm`（12 → `air`，9 → `nine`，其余含 8、缺失 → `general`；对应关系函数 `unifiedFormOf` 在 `src/api/values.ts`）。每套表单的模式表是 `values.ts` 的 `UNIFIED_FORM_MODES`，界面选项（`modeOptionsOf`）直接读它
@@ -282,7 +282,7 @@
   - 生成的 `config.js` 写死 `writeMode: 'off'`、`writeProjectCodes: []`、`apiEnv: 'prod'`、`dataSource: 'real'`，即默认禁止一切下发；构建期默认值同样按生产写死
   - 交付模式构建剔除演示数据和演示账号；打包后解开 zip 自检：config.js 字段、index.html 加载顺序、演示特征串，任一不过就删掉半成品
   - 开放下发须负责人书面确认，由对方运维按 `docs/部署说明.md` 修改 config.js
-- 下发防护的规则（`src/api/guard.ts`）：`writeMode='off'` 全部拦截；默认 `test-only` 只在测试环境放行；生产需显式 `on`；任何环境都要项目 code 在白名单 `writeProjectCodes` 里，名单为空拒绝所有写操作；判断不出环境按生产处理
+- 下发防护的规则（`src/api/guard.ts`）：`writeMode='off'` 全部拦截；默认 `test-only` 只在测试环境放行；生产需显式 `on`；项目 code 要在白名单 `writeProjectCodes` 里，名单为空拒绝所有写操作；测试环境写 `'*'` 时不查名单（其他检查照旧），生产环境写 `'*'` 等于空名单；判断不出环境按生产处理
 
 ---
 

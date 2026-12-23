@@ -358,7 +358,7 @@ describe('三套表单', () => {
     expect(sentQuery(be)).toEqual({ systemSwitch: -1, systemMode: 8, roomSwitch: 0, roomTemp: -1, ...KEEP_FRESH })
   })
 
-  it.each([[undefined], ['0'], ['abc'], ['1'], ['8'], ['4']])('app_code %s：通用表单（缺失也是，保持现状）', async (code) => {
+  it.each([[undefined], ['0'], ['abc'], ['1'], ['8'], ['4'], ['6']])('app_code %s：通用表单（缺失也是，保持现状）', async (code) => {
     withP1(code)
     await mount()
     await click(screen.getByText('测试项目0829'))

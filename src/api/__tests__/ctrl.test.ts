@@ -206,6 +206,18 @@ describe('写防护按项目 code：201/203/204/206 与批量统一控制', () =
     expect(JSON.stringify(be.calls[0].body)).not.toContain(P1.code)
   })
 
+  it.each(cases)("%i：测试环境写 '*' → 名单外的项目也发得出去；生产环境写 '*' 不发请求", async (type, build) => {
+    const X = { id: '6aa3a0ade8f3372b86b15b99', code: '261223001' }
+    setConfig({ apiBase: '/api', apiEnv: 'test', writeProjectCodes: '*' })
+    const be = fakeBackend(routes())
+    await expect(writeCtrl(type, X, build() as never)).resolves.toMatchObject({ success: true })
+    expect(be.calls.map((c) => (c.body as { project_id: string }).project_id)).toEqual([X.id])
+    setConfig({ apiBase: '/api', apiEnv: 'prod', writeMode: 'on', writeProjectCodes: '*' })
+    const prod = fakeBackend(routes())
+    await expect(writeCtrl(type, X, build() as never)).rejects.toMatchObject({ kind: 'write_blocked' })
+    expect(prod.calls).toHaveLength(0)
+  })
+
   it.each(cases)('%i：code 不在白名单 / 名单为空 / 名单里写的是 id → 拒绝，不发请求', async (type, build) => {
     for (const writeProjectCodes of [[P2.code], [], [P1.id]]) {
       setConfig({ apiBase: '/api', apiEnv: 'test', writeProjectCodes })

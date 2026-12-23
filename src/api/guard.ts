@@ -7,6 +7,7 @@
 // - 生产环境下发必须在运行时配置里显式写 writeMode='on'（须负责人确认）；
 // - 项目白名单 writeProjectCodes 按项目 code 比对（任何环境都生效）：只放行名单里的 code，
 //   名单为空则拒绝所有写操作；code 缺失、为空串、不是字符串一律拒绝。请求里用的是后端实体 id。
+//   例外：测试环境的配置写 writeProjectCodes: '*' 时不查「在不在名单」（cfg.writeAnyProject），其余检查照旧；生产环境写 '*' 等于空名单。
 // 判断不出环境时 config.ts 按生产处理，所以「不确定」等于「拦截」。
 import { fromBinary, ScalarType, type DescMessage } from '@bufbuild/protobuf'
 import { base64Decode, base64Encode, BinaryReader, WireType } from '@bufbuild/protobuf/wire'
@@ -89,6 +90,8 @@ function decide(op: WriteOp, projects: readonly (WriteProject | null)[], cfg: Ru
   if (cfg.apiEnv !== 'test' && cfg.writeMode !== 'on') return { ok: false, reason: '生产环境下发未开启' }
   if (!projects.length) return { ok: false, reason: '未指定项目' }
   if (projects.some((p) => p === null)) return { ok: false, reason: '项目缺少有效的 id 或 code' }
+  // 不限项目只跳过下面的名单比对；这里再查一次 apiEnv，生产环境无论如何都要过名单
+  if (cfg.writeAnyProject === true && cfg.apiEnv === 'test') return { ok: true }
   const allow = Array.isArray(cfg.writeProjectCodes) ? cfg.writeProjectCodes : []
   if (!allow.length) return { ok: false, reason: '下发名单为空' }
   const outside = (projects as WriteProject[]).filter((p) => !allow.includes(p.code)).map((p) => p.code)

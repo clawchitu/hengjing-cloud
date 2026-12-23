@@ -97,6 +97,7 @@ describe('check-config.mjs 按实际字段值检查', () => {
     ['writeMode test-only', { ...good, writeMode: 'test-only' }],
     ['白名单非空', { ...good, writeProjectCodes: ['260911001'] }],
     ['白名单是字符串', { ...good, writeProjectCodes: '' }],
+    ['白名单写成不限项目', { ...good, writeProjectCodes: '*' }],
     ['dataSource mock', { ...good, dataSource: 'mock' }],
     ['apiEnv test', { ...good, apiEnv: 'test' }],
     ['多出字段', { ...good, extra: 1 }],

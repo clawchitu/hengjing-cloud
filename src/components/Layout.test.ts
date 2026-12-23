@@ -86,7 +86,7 @@ describe('菜单表', () => {
     for (const a of tos) for (const b of tos) if (a !== b) expect(a.startsWith(b), `${a} vs ${b}`).toBe(false)
   })
   it('按应用类型隐藏：只有 8 没有「新风除湿机」；1、9、12、缺失都有；「房间温控面板」菜单一直在', () => {
-    for (const c of [1, 4, 9, 12, 0, undefined]) expect(projectNavFor(capabilitiesOf(c)).map((n) => n.to), String(c)).toEqual(NAV_PROJECT.map((n) => n.to))
+    for (const c of [1, 4, 6, 9, 12, 0, undefined]) expect(projectNavFor(capabilitiesOf(c)).map((n) => n.to), String(c)).toEqual(NAV_PROJECT.map((n) => n.to))
     expect(projectNavFor(capabilitiesOf(8)).map((n) => n.to)).toEqual(['/sensors', '/thermostat', '/project-alarms', '/connections'])
     expect(projectNavFor(capabilitiesOf('8')).map((n) => n.to)).not.toContain('/fresh-air')
   })
