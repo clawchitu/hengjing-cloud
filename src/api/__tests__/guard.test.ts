@@ -61,6 +61,42 @@ describe('写操作防护', () => {
     }
   })
 
+  it("测试环境 writeProjectCodes: '*'：不查名单，任何有效项目都放行（含混合多个项目）", () => {
+    const any = resolveConfig([{ apiBase: '/api', apiEnv: 'test', writeProjectCodes: '*' }])
+    const X = { id: '6aa3a0ade8f3372b86b15b99', code: '261223001' }
+    for (const op of WRITE_OPS) {
+      expect(checkWrite(op, [X], any)).toEqual({ ok: true })
+      expect(assertWriteAllowed(op, [X, P], any)).toEqual([X, P])
+    }
+  })
+
+  it("不限项目只去掉名单这一条：writeMode=off、未登记操作、空列表、无效 id / code、同 id 不同 code 照样拒绝", () => {
+    const any = resolveConfig([{ apiBase: '/api', apiEnv: 'test', writeProjectCodes: '*' }])
+    const off = resolveConfig([{ apiBase: '/api', apiEnv: 'test', writeMode: 'off', writeProjectCodes: '*' }])
+    expect(checkWrite('ctrl-999' as never, [P], any).ok).toBe(false)
+    for (const op of WRITE_OPS) {
+      expect(checkWrite(op, [P], off)).toEqual({ ok: false, reason: '下发已关闭（writeMode=off）' })
+      expect(checkWrite(op, [], any)).toEqual({ ok: false, reason: '未指定项目' })
+      for (const bad of [{ id: P.id }, { id: P.id, code: '' }, { id: P.id, code: ' 1' }, { id: '', code: P.code }, { id: 1, code: P.code }, null]) {
+        expect(checkWrite(op, [P, bad], any)).toEqual({ ok: false, reason: '项目缺少有效的 id 或 code' })
+      }
+      expect(() => assertWriteAllowed(op, [P, { id: P.id, code: Q.code }], any)).toThrow('同一项目 id 对应了不同的 code')
+    }
+  })
+
+  it("生产环境写 '*' 照样拦：writeMode 默认时未开启，writeMode=on 时按空名单；配置对象被改成不限也不放行", () => {
+    for (const base of [{ apiBase: 'https://control.cosyhome.com.cn/v1' }, { apiBase: '/api', apiEnv: 'prod' }, { apiBase: '/api' }]) {
+      const dflt = resolveConfig([{ ...base, writeProjectCodes: '*' }])
+      const on = resolveConfig([{ ...base, writeMode: 'on', writeProjectCodes: '*' }])
+      for (const op of WRITE_OPS) {
+        expect(checkWrite(op, [P], dflt)).toEqual({ ok: false, reason: '生产环境下发未开启' })
+        expect(checkWrite(op, [P], on)).toEqual({ ok: false, reason: '下发名单为空' })
+        expect(checkWrite(op, [P], { ...on, writeAnyProject: true })).toEqual({ ok: false, reason: '下发名单为空' })
+        expect(checkWrite(op, [{ id: P.id, code: '*' }], on).ok).toBe(false)
+      }
+    }
+  })
+
   it.each([
     ['code 缺失', { id: P.id }],
     ['code 空串', { id: P.id, code: '' }],

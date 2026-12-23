@@ -38,7 +38,7 @@ describe('测试环境只读联调', () => {
 
     // 写防护：只做放行判断（不真正下发）。白名单按 code 比对：在名单内才放行，名单外拒绝
     const target = { id: online[0].id, code: online[0].code ?? '' }
-    expect(checkWrite('ctrl-206', [target]).ok).toBe(getConfig().writeProjectCodes.includes(target.code))
+    expect(checkWrite('ctrl-206', [target]).ok).toBe(getConfig().writeAnyProject || getConfig().writeProjectCodes.includes(target.code))
     expect(checkWrite('ctrl-206', [{ id: target.id, code: '' }]).ok).toBe(false)
 
     // 只断言布尔值，失败时日志里不会出现令牌原文

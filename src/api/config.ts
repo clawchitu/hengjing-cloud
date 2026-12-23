@@ -14,8 +14,13 @@ export interface RuntimeConfig {
   dataSource: DataSource
   /** 写操作（下发）开关，见 guard.ts */
   writeMode: WriteMode
-  /** 下发白名单（项目 code，不是实体 id）。只允许对名单里的项目下发；为空则拒绝所有写操作 */
+  /** 下发白名单（项目 code，不是实体 id）。只允许对名单里的项目下发；为空则拒绝所有写操作（例外见 writeAnyProject） */
   writeProjectCodes: readonly string[]
+  /**
+   * 不限项目：由配置 writeProjectCodes: '*' 推导，只在 apiEnv 为 test 时为 true；生产环境恒为 false（写 '*' 等于空名单，全拒）。
+   * 不能直接配置，config.js 里写这个键无效
+   */
+  writeAnyProject: boolean
   /** 普通请求超时（毫秒） */
   requestTimeoutMs: number
   /** ctrl 同步消息超时（毫秒）：服务端等控制屏 10 秒，前端多留 2 秒 */
@@ -101,7 +106,7 @@ export const TEST_API_ORIGIN = 'https://test.cosyhome.com.cn:9443/v1'
 const TEST_HOSTS = new Set(['test.cosyhome.com.cn'])
 
 declare global {
-  interface Window { __HJC_CONFIG__?: Partial<Omit<RuntimeConfig, 'features' | 'icp'>> & { features?: Partial<Features>; icp?: Partial<IcpConfig> } }
+  interface Window { __HJC_CONFIG__?: Partial<Omit<RuntimeConfig, 'features' | 'icp' | 'writeProjectCodes' | 'writeAnyProject'>> & { writeProjectCodes?: readonly string[] | typeof ANY_PROJECT; features?: Partial<Features>; icp?: Partial<IcpConfig> } }
 }
 // vite.config.ts 注入：开发服务器 /api 代理的目标地址（构建产物里为空串）
 declare const __HJC_DEV_PROXY_TARGET__: string | undefined
@@ -109,16 +114,23 @@ declare const __HJC_DEV_PROXY_TARGET__: string | undefined
 /** 下发白名单默认值（测试项目 code） */
 export const DEFAULT_WRITE_PROJECT_CODES: readonly string[] = Object.freeze(['260911001', '240829001'])
 
+/** writeProjectCodes 整个写成这个字符串 = 不限项目（只在测试环境有效） */
+export const ANY_PROJECT = '*'
+
 /**
  * 白名单解析：各层都没有写这个键才用默认值；写了就以最后一层为准（写成 undefined / null 也算写了，按空名单）。
  * 数组只留非空字符串；逗号分隔字符串（环境变量）拆开；其他类型按空名单（全拒）。结果冻结，运行中不能改。
+ * 不限项目只认整个值恰好是 '*'，而且 apiEnv 必须是 test；其他情况下的 '*'（生产环境、写在数组或逗号列表里）一律丢弃，不当项目 code。
  */
-function parseCodes(layers: Input[]): readonly string[] {
+function parseCodes(layers: Input[], apiEnv: ApiEnv): Pick<RuntimeConfig, 'writeProjectCodes' | 'writeAnyProject'> {
   const set = layers.filter((l) => l && Object.prototype.hasOwnProperty.call(l, 'writeProjectCodes'))
-  if (!set.length) return DEFAULT_WRITE_PROJECT_CODES
+  if (!set.length) return { writeProjectCodes: DEFAULT_WRITE_PROJECT_CODES, writeAnyProject: false }
   const v = set[set.length - 1].writeProjectCodes
   const list: unknown[] = typeof v === 'string' ? v.split(',') : Array.isArray(v) ? v : []
-  return Object.freeze(list.filter((c): c is string => typeof c === 'string').map((c) => c.trim()).filter(Boolean))
+  return {
+    writeProjectCodes: Object.freeze(list.filter((c): c is string => typeof c === 'string').map((c) => c.trim()).filter((c) => c && c !== ANY_PROJECT)),
+    writeAnyProject: v === ANY_PROJECT && apiEnv === 'test',
+  }
 }
 
 const isAbsolute = (u: string) => /^(https?:)?\/\//i.test(u)
@@ -128,7 +140,7 @@ export function envOfUrl(url: string): ApiEnv {
   try { return TEST_HOSTS.has(new URL(url.startsWith('//') ? 'https:' + url : url).hostname) ? 'test' : 'prod' } catch { return 'prod' }
 }
 
-type Input = Partial<Omit<RuntimeConfig, 'apiEnv' | 'writeProjectCodes' | 'features' | 'icp' | 'idleTimeoutHours'>> & { apiEnv?: string; writeProjectCodes?: unknown; features?: unknown; icp?: unknown; idleTimeoutHours?: unknown }
+type Input = Partial<Omit<RuntimeConfig, 'apiEnv' | 'writeProjectCodes' | 'writeAnyProject' | 'features' | 'icp' | 'idleTimeoutHours'>> & { apiEnv?: string; writeProjectCodes?: unknown; features?: unknown; icp?: unknown; idleTimeoutHours?: unknown }
 
 /**
  * 合并各层配置并推导 apiEnv。导出供测试使用。
@@ -149,7 +161,7 @@ export function resolveConfig(layers: Input[], devProxyTarget = '', mockAllowed 
     apiEnv,
     dataSource: !mockAllowed || m.dataSource === 'real' ? 'real' : 'mock',
     writeMode,
-    writeProjectCodes: parseCodes(layers),
+    ...parseCodes(layers, apiEnv),
     requestTimeoutMs: Number(m.requestTimeoutMs) > 0 ? Number(m.requestTimeoutMs) : 10_000,
     ctrlTimeoutMs: Number(m.ctrlTimeoutMs) > 0 ? Number(m.ctrlTimeoutMs) : 12_000,
     idleTimeoutHours: parseIdleHours(m.idleTimeoutHours),

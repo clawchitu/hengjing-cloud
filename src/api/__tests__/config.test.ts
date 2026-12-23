@@ -5,7 +5,7 @@ import { can, isDealer } from '../auth'
 describe('运行时配置', () => {
   it('默认：/api、演示数据、按生产处理、超时 10/12 秒', () => {
     expect(resolveConfig([])).toEqual({
-      apiBase: '/api', apiEnv: 'prod', dataSource: 'mock', writeMode: 'test-only', writeProjectCodes: ['260911001', '240829001'],
+      apiBase: '/api', apiEnv: 'prod', dataSource: 'mock', writeMode: 'test-only', writeProjectCodes: ['260911001', '240829001'], writeAnyProject: false,
       requestTimeoutMs: 10_000, ctrlTimeoutMs: 12_000, features: FEATURE_DEFAULTS, icp: ICP_DEFAULT,
       idleTimeoutHours: 8,
     })
@@ -80,6 +80,34 @@ describe('运行时配置', () => {
     expect(resolveConfig([{ writeProjectCodes: '240829001' }, { writeProjectCodes: ['260911001'] }]).writeProjectCodes).toEqual(['260911001'])
     expect(resolveConfig([{}, { writeProjectCodes: [] }]).writeProjectCodes).toEqual([])
     expect(resolveConfig([{ apiBase: '/api' }, {}]).writeProjectCodes).toEqual(['260911001', '240829001'])
+  })
+  it("writeProjectCodes: '*' = 不限项目：只在 apiEnv 为 test 时生效，生产环境等于空名单", () => {
+    const pick = (...layers: Parameters<typeof resolveConfig>[0]) => {
+      const { writeAnyProject, writeProjectCodes } = resolveConfig(layers)
+      return { writeAnyProject, writeProjectCodes }
+    }
+    const any = { writeAnyProject: true, writeProjectCodes: [] }
+    const none = { writeAnyProject: false, writeProjectCodes: [] }
+    const TEST_URL = 'https://test.cosyhome.com.cn:9443/v1'
+    expect(pick({ apiBase: '/api', apiEnv: 'test', writeProjectCodes: '*' })).toEqual(any)
+    expect(pick({ apiBase: TEST_URL, writeProjectCodes: '*' })).toEqual(any)
+    // 生产、环境不明、apiEnv 写错、完整地址是生产域名却声称 test：都不是不限
+    expect(pick({ apiBase: '/api', apiEnv: 'prod', writeProjectCodes: '*' })).toEqual(none)
+    expect(pick({ apiBase: '/api', apiEnv: 'prod', writeMode: 'on', writeProjectCodes: '*' })).toEqual(none)
+    expect(pick({ apiBase: '/api', writeProjectCodes: '*' })).toEqual(none)
+    expect(pick({ apiBase: '/api', apiEnv: 'TEST', writeProjectCodes: '*' })).toEqual(none)
+    expect(pick({ apiBase: 'https://control.cosyhome.com.cn/v1', apiEnv: 'test', writeProjectCodes: '*' })).toEqual(none)
+    // 只认整个值恰好是 '*'；写在数组、逗号列表里或别的写法都不算，'*' 也不当项目 code
+    const T = { apiBase: '/api', apiEnv: 'test' }
+    for (const bad of [['*'], '**', ' * ', '*,', true, {}, null, undefined]) expect(pick({ ...T, writeProjectCodes: bad }).writeAnyProject, String(bad)).toBe(false)
+    expect(pick({ ...T, writeProjectCodes: ['*'] })).toEqual(none)
+    expect(pick({ ...T, writeProjectCodes: ['240829001', '*'] })).toEqual({ writeAnyProject: false, writeProjectCodes: ['240829001'] })
+    expect(pick({ ...T, writeProjectCodes: '240829001,*' })).toEqual({ writeAnyProject: false, writeProjectCodes: ['240829001'] })
+    // 分层：最后一层写了就以它为准；不写时测试环境也还是默认名单；推导出来的键不能直接配置
+    expect(pick({ ...T, writeProjectCodes: '*' }, { writeProjectCodes: ['240829001'] })).toEqual({ writeAnyProject: false, writeProjectCodes: ['240829001'] })
+    expect(pick({ ...T, writeProjectCodes: [] }, { writeProjectCodes: '*' })).toEqual(any)
+    expect(pick(T)).toEqual({ writeAnyProject: false, writeProjectCodes: ['260911001', '240829001'] })
+    expect(pick({ ...T, writeAnyProject: true } as never).writeAnyProject).toBe(false)
   })
   it('域名判断', () => {
     expect(envOfUrl('https://test.cosyhome.com.cn:9443/v1')).toBe('test')

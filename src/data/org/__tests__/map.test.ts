@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { snapshotProject, type WriteProject } from '../../../api/guard'
+import { snapshotProject, unifiedFormOfTargets, type WriteProject } from '../../../api/guard'
 import { APP_CODE, capabilitiesOf, hasRooms, isStandalone, toAppCode } from '../capabilities'
 import { isOnlineEntity, joinScope, PLATFORM_DEALER, PLATFORM_DEALER_ID, withPlatformDealer, projectsInGroup, projectsInGroups, resolveCurrentProject, resolveDealerId, toDealer, toGroup, toProject } from '../map'
 import type { Group, Project } from '../types'
@@ -45,6 +45,14 @@ describe('app_code 能力', () => {
   })
   it('其他编码（4、6、7、9、11、1000）和 1 一样：有房间温控、统一控制可设温度、没有新风运行设置（负责人 11/26 08:47 黑名单）', () => {
     for (const c of [4, 6, 7, 9, 11, 1000, '4']) expect(capabilitiesOf(c as never), String(c)).toMatchObject({ thermostat: true, roomTemp: true, freshAirSettings: false, freshAirPage: true })
+  })
+  it('4、6 按 1 处理（负责人 12/23）：除编码本身外每一项能力都和 1 完全相同；和 1 一起选时是同一套表单', () => {
+    for (const c of [4, 6, '4', '6']) {
+      expect(capabilitiesOf(c), String(c)).toEqual({ ...capabilitiesOf(1), appCode: Number(c) })
+      expect(hasRooms({ programCode: Number(c) })).toBe(true)
+      expect(isStandalone({ programCode: Number(c) })).toBe(false)
+    }
+    expect(unifiedFormOfTargets([1, 4, 6, '4', '6'].map((programCode) => ({ id: 'x', code: 'x', programCode })))).toBe('general')
   })
   it('缺失或无法解析：温控页照常显示（只有 12 无面板），但统一控制温度禁用', () => {
     for (const c of [null, undefined, '', 'abc', 0]) expect(capabilitiesOf(c as never), String(c)).toEqual({ appCode: 0, thermostat: true, roomTemp: false, freshAirSettings: false, freshAirPage: true, unifiedForm: 'general' })
